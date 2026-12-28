@@ -43,7 +43,7 @@ The stock Android system needed 160 seconds for the first position on the same t
 
 ## Drivers
 
-The kernel patches 0029 to 0034, 0038, and 0039 of `linux-samsung-gta8` contain the support:
+The kernel patches 0029 to 0034 and 0038 to 0040 of `linux-samsung-gta8` contain the support:
 
 | Patch | Module | Task |
 | --- | --- | --- |
@@ -55,6 +55,7 @@ The kernel patches 0029 to 0034, 0038, and 0039 of `linux-samsung-gta8` contain 
 | 0034 | | Device tree |
 | 0038 | `pinctrl-single` | Pins of the sensor bus, see [Effect on the sensors](#effect-on-the-sensors) |
 | 0039 | `sprd_sipc` | Finds the channel again after a restart of PMSYS |
+| 0040 | `gnss-sprd` | Traces the frames, see [Trace](#trace) |
 
 PMSYS starts when the system starts.
 The receiver runs only while `/dev/gnss0` is open.
@@ -271,6 +272,7 @@ For example, the wake command is:
 | `05/03` | Text | Log of the firmware |
 
 The driver discards other frames.
+The trace shows them.
 
 ### Sequence
 
@@ -290,6 +292,22 @@ The driver stops the receiver before a suspend and starts it again afterwards wh
 > [!NOTE]
 > After a start command without a calibrated receiver, PMSYS does not answer any wake or sleep command until the tablet restarts.
 > Its log then contains `WRONG STATE`.
+
+## Trace
+
+The tracepoint `gnss_sprd:sprd_gnss_frame` shows the frames in both directions.
+It is off by default, and only `root` has access to it.
+
+```
+# echo 1 > /sys/kernel/tracing/events/gnss_sprd/enable
+# cat /sys/kernel/tracing/trace_pipe
+```
+
+Each line has the time, the direction `tx` or `rx`, the type and subtype, the length, and the first 1024 bytes of the payload as hexadecimal numbers.
+
+> [!WARNING]
+> The trace contains the position.
+> Remove it before the publication of a trace.
 
 ## Test Program
 

@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:16:32 +0000
+Subject: [PATCH] gnss: sprd: Trace the frames of PMSYS
+
+The driver only uses a few of the frames that PMSYS sends. The others
+have the log of the firmware and its answers, which are needed to find
+out why the receiver stays without data.
+
+Add a tracepoint for the frames in both directions. It is off by default,
+and only root has access to it.
+---
+ drivers/gnss/Makefile     |  2 +-
+ drivers/gnss/sprd.c       | 11 +++++++++-
+ drivers/gnss/sprd_trace.h | 42 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 53 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/gnss/sprd_trace.h
+
+diff --git a/drivers/gnss/Makefile b/drivers/gnss/Makefile
+index 20b4673..b1f9db2 100644
+--- a/drivers/gnss/Makefile
++++ b/drivers/gnss/Makefile
+@@ -17,7 +17,7 @@ gnss-sirf-y := sirf.o
+ 
+ obj-$(CONFIG_GNSS_SPRD)			+= gnss-sprd.o
+ gnss-sprd-y := sprd.o
+-CFLAGS_sprd.o := -I$(srctree)/drivers/net/wireless/uwe5622/unisocwcn/include
++CFLAGS_sprd.o := -I$(src) -I$(srctree)/drivers/net/wireless/uwe5622/unisocwcn/include
+ 
+ obj-$(CONFIG_GNSS_UBX_SERIAL)		+= gnss-ubx.o
+ gnss-ubx-y := ubx.o
+diff --git a/drivers/gnss/sprd.c b/drivers/gnss/sprd.c
+index b452692..d5ca77a 100644
+--- a/drivers/gnss/sprd.c
++++ b/drivers/gnss/sprd.c
+@@ -34,6 +34,9 @@
+ 
+ #include <marlin_platform.h>
+ 
++#define CREATE_TRACE_POINTS
++#include "sprd_trace.h"
++
+ #define SPRD_GNSS_SYNC		0x7e
+ #define SPRD_GNSS_SYNC_LEN	4
+ #define SPRD_GNSS_HEADER_LEN	10
+@@ -113,6 +116,7 @@ static int sprd_gnss_send(struct sprd_gnss *sg, u16 type, const void *payload,
+ 				   frame + size + len);
+ 		size += len + SPRD_GNSS_CSUM_LEN;
+ 	}
++	trace_sprd_gnss_frame(true, type, payload, len);
+ 	return rpmsg_send(sg->rpdev->ept, frame, size);
+ }
+ 
+@@ -309,13 +313,18 @@ static size_t sprd_gnss_parse(struct sprd_gnss *sg)
+ 	if (get_unaligned_be16(frame + 8) != sprd_gnss_csum(frame, 8) ||
+ 	    len > SPRD_GNSS_MAX_PAYLOAD)
+ 		return 1;
+-	if (!len)
++	if (!len) {
++		trace_sprd_gnss_frame(false, get_unaligned_be16(frame + 4),
++				      payload, 0);
+ 		return SPRD_GNSS_HEADER_LEN;
++	}
+ 	if (sg->len < SPRD_GNSS_HEADER_LEN + len + SPRD_GNSS_CSUM_LEN)
+ 		return 0;
+ 	if (get_unaligned_be16(payload + len) != sprd_gnss_csum(payload, len))
+ 		return 1;
+ 
++	trace_sprd_gnss_frame(false, get_unaligned_be16(frame + 4), payload,
++			      len);
+ 	switch (get_unaligned_be16(frame + 4)) {
+ 	case SPRD_GNSS_POWER:
+ 		WRITE_ONCE(sg->power_state, payload[0]);
+diff --git a/drivers/gnss/sprd_trace.h b/drivers/gnss/sprd_trace.h
+new file mode 100644
+index 0000000..eea7511
+--- /dev/null
++++ b/drivers/gnss/sprd_trace.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM gnss_sprd
++
++#if !defined(_GNSS_SPRD_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _GNSS_SPRD_TRACE_H
++
++#include <linux/tracepoint.h>
++
++/* The text form of an event has a limit of 8 KB, two characters per byte */
++#define SPRD_GNSS_TRACE_LEN	1024
++
++TRACE_EVENT(sprd_gnss_frame,
++	TP_PROTO(bool tx, u16 type, const void *payload, size_t len),
++	TP_ARGS(tx, type, payload, len),
++	TP_STRUCT__entry(
++		__field(bool, tx)
++		__field(u16, type)
++		__field(u16, len)
++		__dynamic_array(u8, payload,
++				min_t(size_t, len, SPRD_GNSS_TRACE_LEN))
++	),
++	TP_fast_assign(
++		__entry->tx = tx;
++		__entry->type = type;
++		__entry->len = len;
++		memcpy(__get_dynamic_array(payload), payload,
++		       __get_dynamic_array_len(payload));
++	),
++	TP_printk("%s type=%04x len=%u payload=%s",
++		  __entry->tx ? "tx" : "rx", __entry->type, __entry->len,
++		  __print_hex_str(__get_dynamic_array(payload),
++				  __get_dynamic_array_len(payload)))
++);
++
++#endif
++
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE sprd_trace
++#include <trace/define_trace.h>
