@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 07:47:11 +0000
+Subject: [PATCH 32/39] net: wireless: uwe5622: Support the GNSS receiver
+
+Enable the part of the driver that starts the GNSS receiver of the chip.
+The receiver needs two starts: it only calibrates itself after the first
+one, and gets ready after a later one, when it finds the calibration in
+its memory. The existing code for that has the addresses of another chip.
+Add the functions for this one.
+
+Hold the receiver in reset during the download, download only the part of
+the file that belongs in its memory, and power it off after the
+calibration. If it fails, let Wi-Fi and Bluetooth start anyway.
+---
+ .../net/wireless/uwe5622/unisocwcn/Makefile   |   2 +
+ .../unisocwcn/include/marlin_platform.h       |   1 +
+ .../uwe5622/unisocwcn/platform/gnss_cali.c    | 106 ++++++++++++++++++
+ .../uwe5622/unisocwcn/platform/wcn_boot.c     |  67 +++++++++--
+ .../uwe5622/unisocwcn/platform/wcn_gnss.h     |   2 +
+ 5 files changed, 171 insertions(+), 7 deletions(-)
+ create mode 100644 drivers/net/wireless/uwe5622/unisocwcn/platform/gnss_cali.c
+
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/Makefile b/drivers/net/wireless/uwe5622/unisocwcn/Makefile
+index ab36953..b280e4c 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/Makefile
++++ b/drivers/net/wireless/uwe5622/unisocwcn/Makefile
+@@ -341,6 +341,7 @@ endif
+ ### ---------- Unisoc SPRD start ---------- ###
+ ifeq ($(CONFIG_SPRD_WIFI_DEVICE_UWE5622),y)
+ ccflags-y += -DCONFIG_SPRD_BOARD
++ccflags-y += -DCONFIG_WCN_GNSS
+ ccflags-y += -DCONFIG_WCN_PARSE_DTS
+ ccflags-y += -DCONFIG_WCN_POWER_UP_DOWN
+ ccflags-y += -DCONFIG_SDIO_BLKSIZE_512
+@@ -374,6 +375,7 @@ $(MODULE_NAME)-y += wcn_bus.o \
+ 		    platform/wcn_procfs.o \
+ 		    platform/loopcheck.o
+ 
++$(MODULE_NAME)-$(CONFIG_SPRD_WIFI_DEVICE_UWE5622) += platform/gnss_cali.o
+ $(MODULE_NAME)-$(CONFIG_WCN_SWD) += platform/wcn_swd_dp.o
+ 
+ $(MODULE_NAME)-$(CONFIG_WCN_USB) += \
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+index adceb5b..03e3b7d 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/include/marlin_platform.h
+@@ -107,6 +107,7 @@ int marlin_set_wakeup(enum marlin_sub_sys subsys);
+ int marlin_set_sleep(enum marlin_sub_sys subsys, bool enable);
+ int marlin_reset_reg(void);
+ int start_marlin(u32 subsys);
++bool marlin_gnss_ready(void);
+ int stop_marlin(u32 subsys);
+ void marlin_schedule_download_wq(void);
+ int open_power_ctl(void);
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/gnss_cali.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/gnss_cali.c
+new file mode 100644
+index 0000000..13985c5
+--- /dev/null
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/gnss_cali.c
+@@ -0,0 +1,106 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Calibration of the GNSS receiver of the UWE5622
++ *
++ * After its first start the receiver only calibrates itself and stops. It gets
++ * ready at a later start, when it finds the result of the calibration in its
++ * memory. The firmware download clears this memory, so keep a copy.
++ */
++
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <linux/slab.h>
++#include <wcn_bus.h>
++
++#include "wcn_gnss.h"
++
++#define GNSS_EFUSE_ADDRESS	0x40aabf40
++#define GNSS_CALI_ADDRESS	0x40aabf4c
++#define GNSS_CALI_DONE		0x01314520
++#define GNSS_BOOTSTATUS_ADDRESS	0x40aabf6c
++#define GNSS_BOOTSTATUS_MAGIC	0x12345678
++
++#define GNSS_POLL_MS		20
++#define GNSS_TIMEOUT_MS		2000
++
++static u32 gnss_efuse[3];
++static u32 gnss_cali[5];
++
++/* The bus cannot use every kind of memory, so copy the data */
++static int gnss_read(u32 addr, void *data, size_t size)
++{
++	void *buf __free(kfree) = kmalloc(size, GFP_KERNEL);
++	int ret;
++
++	if (!buf)
++		return -ENOMEM;
++	ret = sprdwcn_bus_direct_read(addr, buf, size);
++	if (!ret)
++		memcpy(data, buf, size);
++	return ret;
++}
++
++static int gnss_write(u32 addr, const void *data, size_t size)
++{
++	void *buf __free(kfree) = kmemdup(data, size, GFP_KERNEL);
++
++	if (!buf)
++		return -ENOMEM;
++	return sprdwcn_bus_direct_write(addr, buf, size);
++}
++
++static int gnss_wait(u32 addr, u32 value)
++{
++	int i, ret;
++	u32 word;
++
++	for (i = 0; i < GNSS_TIMEOUT_MS / GNSS_POLL_MS; i++) {
++		ret = gnss_read(addr, &word, sizeof(word));
++		if (ret)
++			return ret;
++		if (word == value)
++			return 0;
++		msleep(GNSS_POLL_MS);
++	}
++	return -ETIMEDOUT;
++}
++
++static int gnss_backup_data(void)
++{
++	int ret;
++
++	ret = gnss_wait(GNSS_CALI_ADDRESS, GNSS_CALI_DONE);
++	if (!ret)
++		ret = gnss_read(GNSS_EFUSE_ADDRESS, gnss_efuse,
++				sizeof(gnss_efuse));
++	if (!ret)
++		ret = gnss_read(GNSS_CALI_ADDRESS, gnss_cali,
++				sizeof(gnss_cali));
++	if (ret)
++		pr_err("WCN: no GNSS calibration: %d\n", ret);
++	return ret;
++}
++
++static int gnss_write_data(void)
++{
++	int ret;
++
++	if (gnss_cali[0] != GNSS_CALI_DONE)
++		return 0;
++	ret = gnss_write(GNSS_EFUSE_ADDRESS, gnss_efuse, sizeof(gnss_efuse));
++	if (!ret)
++		ret = gnss_write(GNSS_CALI_ADDRESS, gnss_cali,
++				 sizeof(gnss_cali));
++	return ret;
++}
++
++static int gnss_wait_boot(void)
++{
++	return gnss_wait(GNSS_BOOTSTATUS_ADDRESS, GNSS_BOOTSTATUS_MAGIC);
++}
++
++struct sprdwcn_gnss_ops gnss_cali_ops = {
++	.backup_data = gnss_backup_data,
++	.write_data = gnss_write_data,
++	.wait_gnss_boot = gnss_wait_boot,
++};
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+index 3ed71eb..e18d58d 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_boot.c
+@@ -1497,8 +1497,12 @@ static int gnss_download_firmware(void)
+ 		return err;
+ 	}
+ 
++	/* The file is larger, but only this part belongs in the memory */
+ 	err = sprdwcn_bus_direct_write_dispack(GNSS_CP_START_ADDR,
+-			firmware->data, firmware->size, PACKET_SIZE);
++			firmware->data,
++			min_t(size_t, firmware->size,
++			      GNSS_FIRMWARE_MAX_SIZE),
++			PACKET_SIZE);
+ 	if (!err)
+ 		WCN_INFO("%s successfully through request_firmware!\n",
+ 				__func__);
+@@ -2965,6 +2969,14 @@ static int check_cp_ready(void)
+ 
+ 	return 0;
+ }
++
++static int gnss_hold_reset(void)
++{
++	unsigned int temp = 1;
++
++	return sprdwcn_bus_reg_write(GNSS_CP_RESET_REG, &temp, 4);
++}
++
+ static int gnss_start_run(void)
+ {
+ 	int ret = 0;
+@@ -3239,6 +3251,10 @@ void marlin_cp2_reset(void)
+ {
+ 	WCN_INFO("[%s], DO BSP RESET\n", __func__);
+ 	marlin_dev->first_power_on_flag = 0;
++#ifdef CONFIG_WCN_GNSS
++	/* The chip only powers off when no part of it is in use */
++	marlin_set_power(MARLIN_GNSS, false);
++#endif
+ 	marlin_set_power(MARLIN_WIFI, false);
+ 	marlin_set_power(MARLIN_BLUETOOTH, false);
+ }
+@@ -3405,29 +3421,48 @@ static int find_firmware_path(void)
+ 	return 0;
+ }
+ 
++/* The first start only calibrates the receiver, which is then not ready */
++static bool gnss_ready;
++
++bool marlin_gnss_ready(void)
++{
++	return READ_ONCE(gnss_ready);
++}
++EXPORT_SYMBOL_GPL(marlin_gnss_ready);
++
+ static void pre_gnss_download_firmware(struct work_struct *work)
+ {
+ 	static int cali_flag;
+ 	int ret = 0;
+ 
++	WRITE_ONCE(gnss_ready, false);
++
+ 	/* ./fstab.xxx is prevent for user space progress */
+ 	if (marlin_dev->first_power_on_flag == 1)
+ 		if (find_firmware_path() < 0)
+-			return;
++			goto out;
++
++	/* The firmware of the previous start can still run */
++	if (gnss_hold_reset() != 0) {
++		WCN_ERR("gnss hold reset fail\n");
++		goto out;
++	}
+ 
+ 	if (gnss_download_firmware() != 0) {
+ 		WCN_ERR("gnss download firmware fail\n");
+-		return;
++		goto out;
+ 	}
+ 
+ 	if (gnss_ops && (gnss_ops->write_data)) {
+ 		if (gnss_ops->write_data() != 0)
+-			return;
++			goto out;
+ 	} else
+ 		WCN_ERR("%s gnss_ops write_data error\n", __func__);
+ 
+-	if (gnss_start_run() != 0)
++	if (gnss_start_run() != 0) {
+ 		WCN_ERR("gnss start run fail\n");
++		goto out;
++	}
+ 
+ 	if (cali_flag == 0) {
+ 		WCN_INFO("gnss start to backup calidata\n");
+@@ -3440,13 +3475,16 @@ static void pre_gnss_download_firmware(struct work_struct *work)
+ 	} else {
+ 		WCN_INFO("gnss wait boot finish\n");
+ 		if (gnss_ops && gnss_ops->wait_gnss_boot)
+-			gnss_ops->wait_gnss_boot();
++			WRITE_ONCE(gnss_ready,
++				   gnss_ops->wait_gnss_boot() == 0);
+ 		else
+ 			WCN_ERR("%s gnss_ops wait boot error\n", __func__);
+ 
+ 	}
+-	complete(&marlin_dev->gnss_download_done);	/* temp */
+ 
++out:
++	/* A timeout would also power off Wi-Fi and Bluetooth */
++	complete(&marlin_dev->gnss_download_done);
+ }
+ 
+ #ifdef CONFIG_WCN_USB
+@@ -3935,6 +3973,11 @@ static int marlin_set_power(int subsys, int val)
+ 			marlin_dev->download_finish_flag = 1;
+ 			WCN_INFO("then marlin download finished and run ok\n");
+ 			marlin_dev->first_power_on_flag = 2;
++#ifdef CONFIG_WCN_GNSS
++			/* It is calibrated now and starts again on demand */
++			if (subsys != WCN_AUTO && subsys != MARLIN_GNSS)
++				gnss_powerdomain_close();
++#endif
+ 			WCN_DEBUG("mutex_unlock\n");
+ 			mutex_unlock(&marlin_dev->power_lock);
+ 			power_state_notify_or_not(subsys, val);
+@@ -4100,6 +4143,8 @@ static int marlin_set_power(int subsys, int val)
+ 
+ 		set_wifipa_status(subsys, val);
+ 		clear_bit(subsys, &marlin_dev->power_state);
++		if (!test_bit(MARLIN_GNSS, &marlin_dev->power_state))
++			WRITE_ONCE(gnss_ready, false);
+ 		if (marlin_dev->power_state != 0) {
+ 			WCN_INFO("can not power off, other module is on\n");
+ 			if (subsys == MARLIN_GNSS)
+@@ -4132,6 +4177,8 @@ static int marlin_set_power(int subsys, int val)
+ out:
+ 	sprdwcn_bus_runtime_put();
+ 	cancel_work_sync(&marlin_dev->download_wq);
++	cancel_work_sync(&marlin_dev->gnss_dl_wq);
++	WRITE_ONCE(gnss_ready, false);
+ #ifdef CONFIG_MEM_PD
+ 	mem_pd_poweroff_deinit();
+ #endif
+@@ -4476,6 +4523,9 @@ static int marlin_probe(struct platform_device *pdev)
+ 
+ 	INIT_WORK(&marlin_dev->download_wq, pre_btwifi_download_sdio);
+ 	INIT_WORK(&marlin_dev->gnss_dl_wq, pre_gnss_download_firmware);
++#ifdef CONFIG_SPRD_BOARD
++	wcn_gnss_ops_register(&gnss_cali_ops);
++#endif
+ 	INIT_DELAYED_WORK(&marlin_dev->power_wq, marlin_power_wq);
+ #if 0
+ 	schedule_delayed_work(&marlin_dev->power_wq,
+@@ -4520,6 +4570,9 @@ static int marlin_remove(struct platform_device *pdev)
+ #endif
+ 	cancel_work_sync(&marlin_dev->download_wq);
+ 	cancel_work_sync(&marlin_dev->gnss_dl_wq);
++#ifdef CONFIG_SPRD_BOARD
++	wcn_gnss_ops_unregister();
++#endif
+ 	cancel_delayed_work_sync(&marlin_dev->power_wq);
+ #ifndef CONFIG_WCND
+ 	loopcheck_deinit();
+diff --git a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_gnss.h b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_gnss.h
+index c57d7c9..d578221 100644
+--- a/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_gnss.h
++++ b/drivers/net/wireless/uwe5622/unisocwcn/platform/wcn_gnss.h
+@@ -28,4 +28,6 @@ struct sprdwcn_gnss_ops {
+ int wcn_gnss_ops_register(struct sprdwcn_gnss_ops *ops);
+ void wcn_gnss_ops_unregister(void);
+ 
++extern struct sprdwcn_gnss_ops gnss_cali_ops;
++
+ #endif

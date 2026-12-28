@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 07:47:15 +0000
+Subject: [PATCH 34/39] arm64: dts: sprd: gta8: Enable the GNSS receiver
+
+Enable the PMSYS coprocessor, which Trusty has to start, and add its
+channels for the receiver. The buffers of channel 7 have half of the
+size of the stock system, so that all channels fit in the shared memory.
+---
+ .../boot/dts/sprd/ums512-samsung-gta8.dts     | 55 +++++++++++++++++++
+ 1 file changed, 55 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+index 7da7434..3bd378d 100644
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -37,6 +37,14 @@ aliases {
+ 		mmc2 = &sdio1;
+ 	};
+ 
++	trusty: trusty {
++		compatible = "android,trusty-smc-v1";
++
++		virtio {
++			compatible = "android,trusty-virtio-v1";
++		};
++	};
++
+ 	memory@80000000 {
+ 		device_type = "memory";
+ 		reg = <0x00 0x80000000 0x00 0xfffff000>;
+@@ -718,6 +726,53 @@ &sc2730_fgu {
+ };
+ 
+ /* WCN Marlin3-Lite SDIO1 Interface (0x71200000) */
++&pmsys {
++	/* The calibration of the magnetometer is a part of the firmware */
++	firmware-name = "sprd/gta8/pm_sys.bin", "sprd/gta8/pmsys-calibration.bin";
++	memory-region = <&pmsys_region>;
++	sprd,syscon-pmu-apb = <&pmu_apb_regs>;
++	sprd,trusty = <&trusty>;
++	status = "okay";
++
++	sipc {
++		memory-region = <&sipc_pmsys_region>;
++
++		channel@4 {
++			/* The kernel reads the sensors itself */
++			/delete-node/ rpmsg@0;
++			/delete-node/ rpmsg@1;
++		};
++
++		channel@6 {
++			reg = <6>;
++			sprd,channel-type = "sbuf";
++			sprd,channel-name = "pm_ctrl";
++			#address-cells = <1>;
++			#size-cells = <1>;
++			sprd,num-buffers = <1>;
++			sprd,tx-buf-size = <0x20>;
++			sprd,rx-buf-size = <0x40>;
++		};
++
++		channel@7 {
++			reg = <7>;
++			sprd,channel-type = "sbuf";
++			sprd,channel-name = "gnss";
++			#address-cells = <1>;
++			#size-cells = <1>;
++			sprd,num-buffers = <1>;
++			sprd,tx-buf-size = <0xc000>;
++			sprd,rx-buf-size = <0x10000>;
++
++			rpmsg@0 {
++				compatible = "sprd,ums512-gnss";
++				reg = <0>, <0>;
++				sprd,channel-name = "data0_gnss";
++			};
++		};
++	};
++};
++
+ &sdio1 {
+ 	bus-width = <4>;
+ 	non-removable;

@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=2
+pkgrel=4
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'
@@ -41,11 +41,22 @@ source=(
   0026-arm64-dts-sprd-gta8-Disable-the-vibrator.patch
   0027-thermal-sprd-Clear-the-calibration-value-before-readi.patch
   0028-arm64-dts-sprd-ums512-Add-the-thermal-sensors.patch
+  0029-trusty-Add-the-Trusty-drivers-of-Android.patch
+  0030-trusty-Add-a-client-for-the-kernelbootcp-service-of-.patch
+  0031-remoteproc-sprd-pmsys-Start-the-firmware-through-Tru.patch
+  0032-net-wireless-uwe5622-Support-the-GNSS-receiver.patch
+  0033-gnss-Add-a-driver-for-the-GNSS-receiver-of-Unisoc.patch
+  0034-arm64-dts-sprd-gta8-Enable-the-GNSS-receiver.patch
+  0035-Input-nt36xxx-Stop-all-work-before-the-driver-is-rem.patch
+  0036-Input-ft8201ab-hx83102e-Fix-a-deadlock-in-suspend.patch
+  0037-Input-ft8201ab-hx83102e-Fix-races-of-the-cleanup-and.patch
+  0038-arm64-dts-sprd-gta8-Keep-the-bus-of-the-sensors-awak.patch
+  0039-rpmsg-sprd-Find-the-channel-of-a-driver-that-is-alre.patch
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
   3f1b5f27fe33fb6b3def62f9604905e85c251b6d644638b4fc6b1eecc1143b01
-  f0cb638c341bf89ca71f070c4da988864cd21e1e3e78bff578c450813d224cfc
+  04df0aa608ce80ac98f8873ad8d7a9f6b86bed2375913d1c178e2507f4a42006
   f07e8b93dffba3a0d274c0680cfaf4f0eaafed7b14da150e64770defca8962cd
   8a3cd36f99fe4bdbcef022fbe731fadd35bde7f10d97afe8d3164b140249535f
   a8c1c40d73dfdffd4b567b5913797a4c30192a4ac81e3c4cf4b677ee76f3b7f8
@@ -66,6 +77,17 @@ sha256sums=(
   993ec0192db3aaf49492da89d04afe494a82290c1922154b9ff5fc7e7b71fb16
   8d0159108b3478e940c81554c1f5aad3508ff55b33960d9cd765e0174246caca
   e76f0aee260fb74591158b5e4cab22965ea0cdc6f4370d907ddcc476a9ff221d
+  d68d4410fc197e093b2e7448bf213aa868326e2645cd81e92aaa99656768f87a
+  29c9b77751b06fef78b7dd9a76c7b7b6e87716b5453dece9875cab9b02d029c7
+  1ba1f82b936ce49f88db8298655c663fd78b1367efb89d2463c6b4f535926e42
+  8a2d0d2310cccdb6ee7f68376d7669871b428be160e12a7274dfd2dd1d62ea53
+  a92230afc9dfa0fd73c72f970c2748f3b831222f7d91da9a4d36bbec8a4d20a8
+  689e7cad6191b4aadcb7969ee5e538e6afc5d3def7280d0fbcfd8a31c1651582
+  514e4dff31438511347ff75318a2f585c5a563c3d28c0709ba30d881f485ba83
+  0528a227f4ef4019f89158a79e5553d725aa9f15466e1bfb59707ae8a0fa56e5
+  4a07c39fd4c2d773f5bdf96bfaa216eca589ec22f93a80aa838e545fbf3315b3
+  fde742ef89615c780311da5fbfa913d25f103de2f70bb763c3df235e5947ba92
+  3a05c6239346ec6e37e01d7bed2640a9f161cfaf599368bde539b5d3c35222e4
 )
 
 export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname

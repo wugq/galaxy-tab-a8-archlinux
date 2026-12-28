@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 09:11:16 +0000
+Subject: [PATCH 39/39] rpmsg: sprd: Find the channel of a driver that is
+ already loaded
+
+The registration of a channel probes its driver at once when the driver
+is already loaded. The driver then asks for an endpoint, but the channel
+is not in the list of buffers yet, so the probe fails with "channel not
+found". This happens after a restart of PMSYS with the GNSS driver.
+
+Use the channel that the request comes from without a search.
+---
+ drivers/rpmsg/sprd_sipc_sbuf.c | 20 ++++++++++++++------
+ 1 file changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/rpmsg/sprd_sipc_sbuf.c b/drivers/rpmsg/sprd_sipc_sbuf.c
+index 4739903..8c2ab91 100644
+--- a/drivers/rpmsg/sprd_sipc_sbuf.c
++++ b/drivers/rpmsg/sprd_sipc_sbuf.c
+@@ -289,18 +289,25 @@ static bool sipc_sbuf_try_rx(struct sipc_sbuf *sbuf, struct sipc_sbuf_device *sd
+ }
+ 
+ static struct rpmsg_endpoint *
+-__sipc_sbuf_create_ept(struct sipc_sbuf *sbuf, struct rpmsg_device *rpdev,
+-		       rpmsg_rx_cb_t cb, void *priv,
++__sipc_sbuf_create_ept(struct sipc_sbuf *sbuf, struct sipc_sbuf_device *sdev,
++		       struct rpmsg_device *rpdev, rpmsg_rx_cb_t cb, void *priv,
+ 		       struct rpmsg_channel_info *chinfo)
+ {
+ 	struct rpmsg_driver *rpdrv = to_rpmsg_driver(rpdev->dev.driver);
+-	struct sipc_sbuf_device *sdev = NULL, *sd;
++	struct sipc_sbuf_device *sd;
+ 	struct rpmsg_endpoint *ept;
+ 	unsigned long flags;
+ 	int id;
+ 
++	/*
++	 * A driver that is already loaded probes the device during its
++	 * registration, before it is in the list of buffers.
++	 */
++	if (sdev && chinfo->src != sdev->rpdev.src)
++		sdev = NULL;
++
+ 	rcu_read_lock();
+-	for (id = 0; id < sbuf->num_buffers; id++) {
++	for (id = 0; !sdev && id < sbuf->num_buffers; id++) {
+ 		sd = rcu_dereference(sbuf->buffers[id].sdev);
+ 		if (!sd)
+ 			continue;
+@@ -369,7 +376,8 @@ sipc_sbuf_create_ept(struct rpmsg_device *rpdev,
+ {
+ 	struct sipc_sbuf_device *sdev = rpdev_to_sbuf_device(rpdev);
+ 
+-	return __sipc_sbuf_create_ept(sdev->sbuf, rpdev, cb, priv, &chinfo);
++	return __sipc_sbuf_create_ept(sdev->sbuf, sdev, rpdev, cb, priv,
++				      &chinfo);
+ }
+ 
+ static int sipc_sbuf_announce_create(struct rpmsg_device *rpdev)
+@@ -396,7 +404,7 @@ sipc_sbuf_ctrl_create_ept(struct rpmsg_device *rpdev,
+ 	struct sipc_sbuf *sbuf =
+ 		container_of(rpdev->dev.parent, struct sipc_sbuf, dev);
+ 
+-	return __sipc_sbuf_create_ept(sbuf, rpdev, cb, priv, &chinfo);
++	return __sipc_sbuf_create_ept(sbuf, NULL, rpdev, cb, priv, &chinfo);
+ }
+ 
+ static const struct rpmsg_device_ops sipc_sbuf_ctrldev_ops = {

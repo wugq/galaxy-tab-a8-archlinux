@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 08:52:19 +0000
+Subject: [PATCH 38/39] arm64: dts: sprd: gta8: Keep the bus of the sensors
+ awake
+
+The boot loader lets the pins of the sensor bus sleep together with
+PMSYS, because the original system reads the sensors with PMSYS. In
+sleep the pins neither drive nor sense the lines.
+
+This had no effect as long as PMSYS did not run. Now the GNSS receiver
+needs its firmware, which sleeps most of the time, so all reads of the
+sensors time out and the system cannot suspend.
+
+Clear the bit that ties the pins to PMSYS.
+---
+ .../boot/dts/sprd/ums512-samsung-gta8.dts     | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+index 3bd378d..1fc9678 100644
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -314,6 +314,23 @@ sprd-mtty {
+ 		sprd,name = "ttyBT";
+ 	};
+ 
++	/*
++	 * The original system reads the sensors with PMSYS, so the boot loader
++	 * lets the pins of their bus (SCL and SDA) sleep together with PMSYS.
++	 * Clear this bit (CM4_SLEEP_MODE), because the kernel reads them here.
++	 */
++	pinctrl@3245063c {
++		compatible = "pinctrl-single";
++		reg = <0x0 0x3245063c 0x0 0x8>;
++		#pinctrl-cells = <1>;
++		pinctrl-single,register-width = <32>;
++		pinctrl-single,function-mask = <0x20000>;
++
++		sensor_i2c_pins: sensor-i2c-pins {
++			pinctrl-single,pins = <0x0 0x0>, <0x4 0x0>;
++		};
++	};
++
+ 	i2c-mux {
+ 		compatible = "i2c-mux";
+ 		i2c-parent = <&i2c0>;
+@@ -945,6 +962,8 @@ codec {
+  * and sensor hub sensors (0x101) is managed dynamically by i2c-mux above.
+  */
+ &i2c0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&sensor_i2c_pins>;
+ 	clock-frequency = <100000>;
+ 	status = "okay";
+ };

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 08:06:37 +0000
+Subject: [PATCH 35/39] Input: nt36xxx: Stop all work before the driver is
+ removed
+
+The power supply notifier and the workqueues for the charger and for the
+resume stay registered when the device is removed. A later event then uses
+the freed state of the driver. The same happens to the notifier and the
+charger work when the probe fails after their registration.
+
+Unregister the notifier and destroy both workqueues in these paths. Name
+the right workqueue in the error message for the resume workqueue.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../touchscreen/novatek_nt36xxx/nt36xxx.c     | 27 +++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/touchscreen/novatek_nt36xxx/nt36xxx.c b/drivers/input/touchscreen/novatek_nt36xxx/nt36xxx.c
+index ec9e50f..d0bef27 100644
+--- a/drivers/input/touchscreen/novatek_nt36xxx/nt36xxx.c
++++ b/drivers/input/touchscreen/novatek_nt36xxx/nt36xxx.c
+@@ -2623,6 +2623,18 @@ void nvt_charger_init(void)
+ }
+ /*Tab A8 code for SR-AX6300-01-376 by luxinjun at 2021/09/10 end*/
+ 
++/* The firmware update queues the charger work too, so it has to be stopped before. */
++static void nvt_charger_deinit(void)
++{
++	if (!ts->nvt_charger_notify_wq)
++		return;
++
++	power_supply_unreg_notifier(&ts->charger_notif);
++	cancel_work_sync(&ts->charger_notify_work);
++	destroy_workqueue(ts->nvt_charger_notify_wq);
++	ts->nvt_charger_notify_wq = NULL;
++}
++
+ /*#Tab A8 code for AX6300DEV-3657 by fengzhigang at 2021/12/09 start*/
+ nvt_upgrade_module nvt_module_list[] = {
+ 	{
+@@ -3033,7 +3045,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 	/*Tab A8 code for AX6300DEV-1494 by luxinjun at 2021/11/03 start*/
+ 	ts->nvt_resume_wq = create_singlethread_workqueue("nvt_resume_wq");
+ 	if (!ts->nvt_resume_wq) {
+-		NVT_ERR("allocate nvt_charger_notify_wq failed\n");
++		NVT_ERR("allocate nvt_resume_wq failed\n");
+ 	}
+ 	if (ts->nvt_resume_wq)
+ 		INIT_DELAYED_WORK(&ts->nvt_resume_work, resume_work);
+@@ -3184,6 +3196,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 	}
+ err_create_nvt_fwu_wq_failed:
+ #endif
++	nvt_charger_deinit();
+ #if PROXIMITY_FUNCTION
+ //comment this if condition due to LPWG also need this feature
+ //	if (ts->platdata->support_ear_detect)
+@@ -3266,6 +3279,16 @@ static void nvt_ts_remove(struct spi_device *client)
+ {
+ 	input_info(true, &ts->client->dev, "Removing driver...\n");
+ 
++	/* The resume work starts the other work again, so it goes first. */
++	if (ts->nvt_resume_wq) {
++		cancel_delayed_work_sync(&ts->nvt_resume_work);
++		destroy_workqueue(ts->nvt_resume_wq);
++		ts->nvt_resume_wq = NULL;
++	}
++
++	/* The interrupt handler can update the firmware, which queues charger work. */
++	nvt_irq_enable(false);
++
+ 	cancel_delayed_work_sync(&ts->work_print_info);
+ 
+ #if 0 /* defined(CONFIG_FB) */
+@@ -3314,6 +3337,7 @@ static void nvt_ts_remove(struct spi_device *client)
+ 		nvt_fwu_wq = NULL;
+ 	}
+ #endif
++	nvt_charger_deinit();
+ 
+ #if PROXIMITY_FUNCTION
+ //comment this if condition due to LPWG also need this feature
+@@ -3321,7 +3345,6 @@ static void nvt_ts_remove(struct spi_device *client)
+ #endif
+ 		device_init_wakeup(&ts->input_dev->dev, 0);
+ 
+-	nvt_irq_enable(false);
+ 	free_irq(client->irq, ts);
+ 
+ 	mutex_destroy(&ts->xbuf_lock);

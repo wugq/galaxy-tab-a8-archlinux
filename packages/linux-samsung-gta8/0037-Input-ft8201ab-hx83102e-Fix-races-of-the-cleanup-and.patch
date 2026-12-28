@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 08:06:37 +0000
+Subject: [PATCH 37/39] Input: ft8201ab, hx83102e: Fix races of the cleanup and
+ the suspend
+
+The resume work queues the firmware work when no firmware is loaded yet.
+Cancel it first, so that the firmware work cannot start again after its
+own cancellation.
+
+The interrupt is still active during the cleanup, and its handler can load
+the firmware again. Free the firmware with the lock held.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/input/touchscreen/focaltech_ft8201ab_spi.c | 10 ++++++++--
+ drivers/input/touchscreen/himax_hx83102e_spi.c     | 10 ++++++++--
+ 2 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/input/touchscreen/focaltech_ft8201ab_spi.c b/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
+index ff3118b..96104e4 100644
+--- a/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
++++ b/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
+@@ -757,10 +757,15 @@ static void ft8201ab_cleanup(void *data)
+ {
+ 	struct ft8201ab_ts *ts = data;
+ 
+-	cancel_delayed_work_sync(&ts->fw_work);
++	/* The resume work can queue the firmware work, so it goes first. */
+ 	cancel_delayed_work_sync(&ts->resume_work);
++	cancel_delayed_work_sync(&ts->fw_work);
++
++	/* The interrupt is freed later, and its handler uses the firmware. */
++	mutex_lock(&ts->lock);
+ 	kvfree(ts->fw_data);
+ 	ts->fw_data = NULL;
++	mutex_unlock(&ts->lock);
+ }
+ 
+ static int ft8201ab_spi_probe(struct spi_device *spi)
+@@ -874,8 +879,9 @@ static int ft8201ab_pm_suspend(struct device *dev)
+ {
+ 	struct ft8201ab_ts *ts = dev_get_drvdata(dev);
+ 
+-	cancel_delayed_work_sync(&ts->fw_work);
++	/* The resume work can queue the firmware work, so it goes first. */
+ 	cancel_delayed_work_sync(&ts->resume_work);
++	cancel_delayed_work_sync(&ts->fw_work);
+ 
+ 	mutex_lock(&ts->lock);
+ 	ts->suspended = true;
+diff --git a/drivers/input/touchscreen/himax_hx83102e_spi.c b/drivers/input/touchscreen/himax_hx83102e_spi.c
+index 7092db9..40ec9a0 100644
+--- a/drivers/input/touchscreen/himax_hx83102e_spi.c
++++ b/drivers/input/touchscreen/himax_hx83102e_spi.c
+@@ -1046,10 +1046,15 @@ static void hx83102e_cleanup(void *data)
+ {
+ 	struct hx83102e_ts *ts = data;
+ 
+-	cancel_delayed_work_sync(&ts->fw_work);
++	/* The resume work can queue the firmware work, so it goes first. */
+ 	cancel_delayed_work_sync(&ts->resume_work);
++	cancel_delayed_work_sync(&ts->fw_work);
++
++	/* The interrupt is freed later, and its handler uses the firmware. */
++	mutex_lock(&ts->lock);
+ 	kvfree(ts->fw_data);
+ 	ts->fw_data = NULL;
++	mutex_unlock(&ts->lock);
+ }
+ 
+ static int hx83102e_spi_probe(struct spi_device *spi)
+@@ -1161,8 +1166,9 @@ static int hx83102e_pm_suspend(struct device *dev)
+ {
+ 	struct hx83102e_ts *ts = dev_get_drvdata(dev);
+ 
+-	cancel_delayed_work_sync(&ts->fw_work);
++	/* The resume work can queue the firmware work, so it goes first. */
+ 	cancel_delayed_work_sync(&ts->resume_work);
++	cancel_delayed_work_sync(&ts->fw_work);
+ 
+ 	mutex_lock(&ts->lock);
+ 	ts->suspended = true;

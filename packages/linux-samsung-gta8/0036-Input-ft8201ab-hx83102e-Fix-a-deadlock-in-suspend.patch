@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 08:06:37 +0000
+Subject: [PATCH 36/39] Input: ft8201ab, hx83102e: Fix a deadlock in suspend
+
+The suspend callbacks call disable_irq() with the lock held. This waits
+for the threaded handler, which waits for the same lock when a touch
+arrives at this time.
+
+Disable the interrupt without waiting, and wait for the handler after the
+release of the lock. A handler that runs in between returns early, because
+the device is marked as suspended.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/input/touchscreen/focaltech_ft8201ab_spi.c | 4 +++-
+ drivers/input/touchscreen/himax_hx83102e_spi.c     | 4 +++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/touchscreen/focaltech_ft8201ab_spi.c b/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
+index a9385b3..ff3118b 100644
+--- a/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
++++ b/drivers/input/touchscreen/focaltech_ft8201ab_spi.c
+@@ -880,11 +880,13 @@ static int ft8201ab_pm_suspend(struct device *dev)
+ 	mutex_lock(&ts->lock);
+ 	ts->suspended = true;
+ 	if (ts->irq_enabled) {
+-		disable_irq(ts->spi->irq);
++		/* The handler takes the lock, so do not wait for it here. */
++		disable_irq_nosync(ts->spi->irq);
+ 		ts->irq_enabled = false;
+ 	}
+ 	ft8201ab_release_all_touches(ts);
+ 	mutex_unlock(&ts->lock);
++	synchronize_irq(ts->spi->irq);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/input/touchscreen/himax_hx83102e_spi.c b/drivers/input/touchscreen/himax_hx83102e_spi.c
+index dfcdd58..7092db9 100644
+--- a/drivers/input/touchscreen/himax_hx83102e_spi.c
++++ b/drivers/input/touchscreen/himax_hx83102e_spi.c
+@@ -1167,11 +1167,13 @@ static int hx83102e_pm_suspend(struct device *dev)
+ 	mutex_lock(&ts->lock);
+ 	ts->suspended = true;
+ 	if (ts->irq_enabled) {
+-		disable_irq(ts->spi->irq);
++		/* The handler takes the lock, so do not wait for it here. */
++		disable_irq_nosync(ts->spi->irq);
+ 		ts->irq_enabled = false;
+ 	}
+ 	hx83102e_release_all_touches(ts);
+ 	mutex_unlock(&ts->lock);
++	synchronize_irq(ts->spi->irq);
+ 
+ 	return 0;
+ }

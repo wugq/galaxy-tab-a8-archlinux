@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 07:47:09 +0000
+Subject: [PATCH 30/39] trusty: Add a client for the kernelbootcp service of
+ Unisoc
+
+The memory of the coprocessors of the UMS512 is locked, and only the
+secure world can release their reset. The Trusty service "kernelbootcp"
+does both, after it has checked the signature of the firmware.
+
+The service sleeps for 50 ms in between. A CPU that is powered off loses
+the timer for that, and without an interrupt from Trusty, no CPU enters
+it again. Keep the CPUs on and call Trusty on each of them during a
+request.
+---
+ drivers/trusty/Kbuild                    |   1 +
+ drivers/trusty/Kconfig                   |   9 +
+ drivers/trusty/sprd-kernelbootcp.c       | 257 +++++++++++++++++++++++
+ include/linux/trusty/sprd-kernelbootcp.h |  32 +++
+ 4 files changed, 299 insertions(+)
+ create mode 100644 drivers/trusty/sprd-kernelbootcp.c
+ create mode 100644 include/linux/trusty/sprd-kernelbootcp.h
+
+diff --git a/drivers/trusty/Kbuild b/drivers/trusty/Kbuild
+index d85f3ec..c59d193 100644
+--- a/drivers/trusty/Kbuild
++++ b/drivers/trusty/Kbuild
+@@ -11,3 +11,4 @@ trusty-core-objs		+= trusty.o trusty-mem.o trusty-sched-share.o
+ trusty-core-objs		+= trusty-smc-arm64.o
+ obj-$(CONFIG_TRUSTY_VIRTIO)	+= trusty-virtio.o
+ obj-$(CONFIG_TRUSTY_VIRTIO_IPC)	+= trusty-ipc.o
++obj-$(CONFIG_TRUSTY_SPRD_KERNELBOOTCP)	+= sprd-kernelbootcp.o
+diff --git a/drivers/trusty/Kconfig b/drivers/trusty/Kconfig
+index 153f9aa..dc3665a 100644
+--- a/drivers/trusty/Kconfig
++++ b/drivers/trusty/Kconfig
+@@ -43,6 +43,15 @@ config TRUSTY_VIRTIO_IPC
+ 
+ 	  If you build this as a module, it will be called trusty-ipc.
+ 
++config TRUSTY_SPRD_KERNELBOOTCP
++	tristate "Unisoc kernelbootcp client"
++	depends on TRUSTY_VIRTIO_IPC
++	help
++	  On some Unisoc SoCs only Trusty can start a coprocessor, after it has
++	  verified the firmware.  This option adds the functions that ask it to.
++
++	  If you build this as a module, it will be called sprd-kernelbootcp.
++
+ config TRUSTY_DMA_BUF_FFA_TAG
+ 	bool "Availability of trusty_dma_buf_get_ffa_tag"
+ 	default n
+diff --git a/drivers/trusty/sprd-kernelbootcp.c b/drivers/trusty/sprd-kernelbootcp.c
+new file mode 100644
+index 0000000..4f59466
+--- /dev/null
++++ b/drivers/trusty/sprd-kernelbootcp.c
+@@ -0,0 +1,257 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Client of the Trusty service "kernelbootcp" of Unisoc
++ *
++ * The service checks the signature of the firmware of a coprocessor in memory
++ * and then releases the coprocessor from reset.
++ */
++
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/pm_qos.h>
++#include <linux/slab.h>
++#include <linux/smp.h>
++#include <linux/string.h>
++#include <linux/trusty/sprd-kernelbootcp.h>
++#include <linux/trusty/trusty.h>
++#include <linux/trusty/trusty_ipc.h>
++
++#define KBC_PORT		"com.android.trusty.kernelbootcp"
++
++#define KBC_CMD_VERIFY_ALL	0
++#define KBC_CMD_UNLOCK_DDR	2
++#define KBC_REPLY		BIT(0)
++
++/* What the bootloader of the tablet passes for a start without the modem */
++#define KBC_LOAD_TYPE		0x15
++
++#define KBC_POLL_MS		10
++#define KBC_TIMEOUT_MS		6000
++
++struct kbc_image {
++	__le64 addr;
++	__le32 size;
++	__le32 map_size;
++	u8 footer[SPRD_KBC_FOOTER_SIZE];
++	char name[32];
++} __packed;
++
++struct kbc_request {
++	__le32 cmd;
++	u8 other_images[0x150];
++	struct kbc_image pm_sys;
++	__le32 load_type;
++	u8 reserved[12];
++} __packed;
++
++static_assert(sizeof(struct kbc_request) == 4 + 464);
++static_assert(offsetof(struct kbc_request, load_type) == 4 + 0x1c0);
++
++struct kbc_call {
++	struct completion event;
++	bool connected;
++	bool closed;
++	bool replied;
++	__le32 reply;
++};
++
++static void kbc_handle_event(void *arg, int event)
++{
++	struct kbc_call *call = arg;
++
++	if (event == TIPC_CHANNEL_CONNECTED)
++		WRITE_ONCE(call->connected, true);
++	else
++		WRITE_ONCE(call->closed, true);
++	complete(&call->event);
++}
++
++static struct tipc_msg_buf *kbc_handle_msg(void *arg, struct tipc_msg_buf *mb)
++{
++	struct kbc_call *call = arg;
++
++	/* The reply to a failed request is longer */
++	if (mb_avail_data(mb) == sizeof(call->reply)) {
++		memcpy(&call->reply, mb_get_data(mb, sizeof(call->reply)),
++		       sizeof(call->reply));
++		WRITE_ONCE(call->replied, true);
++	} else {
++		WRITE_ONCE(call->closed, true);
++	}
++	complete(&call->event);
++	return mb;
++}
++
++static void kbc_handle_release(void *arg)
++{
++	kfree(arg);
++}
++
++static const struct tipc_chan_ops kbc_chan_ops = {
++	.handle_event = kbc_handle_event,
++	.handle_msg = kbc_handle_msg,
++	.handle_release = kbc_handle_release,
++};
++
++static void kbc_enqueue_nop(void *trusty)
++{
++	trusty_enqueue_nop(trusty, NULL);
++}
++
++/*
++ * The service sleeps for some time during a request. Trusty only notices that
++ * the time is over when a CPU enters it, so let all of them do this regularly.
++ */
++static int kbc_wait(struct device *trusty, struct kbc_call *call, bool *done)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(KBC_TIMEOUT_MS);
++
++	while (!READ_ONCE(*done)) {
++		if (READ_ONCE(call->closed))
++			return -ECONNRESET;
++		if (time_after(jiffies, end))
++			return -ETIMEDOUT;
++		on_each_cpu(kbc_enqueue_nop, trusty, 1);
++		wait_for_completion_timeout(&call->event,
++					    msecs_to_jiffies(KBC_POLL_MS));
++	}
++	return 0;
++}
++
++static struct tipc_chan *kbc_connect(struct device *trusty,
++				     struct kbc_call **callp)
++{
++	unsigned long end = jiffies + msecs_to_jiffies(KBC_TIMEOUT_MS);
++	struct tipc_chan *chan;
++	struct kbc_call *call;
++	int ret;
++
++	/* The connection to Trusty comes up some time after its driver */
++	for (;;) {
++		call = kzalloc_obj(*call, GFP_KERNEL);
++		if (!call)
++			return ERR_PTR(-ENOMEM);
++		init_completion(&call->event);
++
++		chan = tipc_create_channel(NULL, &kbc_chan_ops, call);
++		if (IS_ERR(chan)) {
++			ret = PTR_ERR(chan);
++			kfree(call);
++		} else {
++			ret = tipc_chan_connect(chan, KBC_PORT);
++			if (!ret)
++				break;
++			tipc_chan_destroy(chan);
++		}
++		if (time_after(jiffies, end))
++			return ERR_PTR(ret);
++		on_each_cpu(kbc_enqueue_nop, trusty, 1);
++		msleep(KBC_POLL_MS);
++	}
++
++	ret = kbc_wait(trusty, call, &call->connected);
++	if (ret) {
++		tipc_chan_shutdown(chan);
++		tipc_chan_destroy(chan);
++		return ERR_PTR(ret);
++	}
++	*callp = call;
++	return chan;
++}
++
++static int kbc_send(struct tipc_chan *chan, const struct kbc_request *req)
++{
++	struct tipc_msg_buf *mb;
++	int ret;
++
++	mb = tipc_chan_get_txbuf_timeout(chan, KBC_TIMEOUT_MS);
++	if (IS_ERR(mb))
++		return PTR_ERR(mb);
++	if (mb_avail_space(mb) < sizeof(*req)) {
++		tipc_chan_put_txbuf(chan, mb);
++		return -EMSGSIZE;
++	}
++	memcpy(mb_put_data(mb, sizeof(*req)), req, sizeof(*req));
++	ret = tipc_chan_queue_msg(chan, mb);
++	if (ret)
++		tipc_chan_put_txbuf(chan, mb);
++	return ret;
++}
++
++static int kbc_request(struct device *trusty, struct kbc_request *req, u32 cmd)
++{
++	struct pm_qos_request qos = {};
++	struct kbc_call *call;
++	struct tipc_chan *chan;
++	int ret;
++
++	req->cmd = cpu_to_le32(cmd);
++	req->load_type = cpu_to_le32(KBC_LOAD_TYPE);
++
++	/* A CPU that is powered off loses the timer of Trusty */
++	cpu_latency_qos_add_request(&qos, 0);
++
++	chan = kbc_connect(trusty, &call);
++	if (IS_ERR(chan)) {
++		ret = PTR_ERR(chan);
++		goto out;
++	}
++	ret = kbc_send(chan, req);
++	if (!ret)
++		ret = kbc_wait(trusty, call, &call->replied);
++	if (!ret && le32_to_cpu(call->reply) != (cmd | KBC_REPLY))
++		ret = -EBADMSG;
++	tipc_chan_shutdown(chan);
++	tipc_chan_destroy(chan);
++out:
++	cpu_latency_qos_remove_request(&qos);
++	return ret;
++}
++
++/**
++ * sprd_kbc_unlock_ddr() - make the memory of the coprocessors writable
++ * @trusty: the Trusty device
++ *
++ * Return: 0 on success, or a negative error number.
++ */
++int sprd_kbc_unlock_ddr(struct device *trusty)
++{
++	struct kbc_request *req __free(kfree) = kzalloc_obj(*req, GFP_KERNEL);
++
++	if (!req)
++		return -ENOMEM;
++	return kbc_request(trusty, req, KBC_CMD_UNLOCK_DDR);
++}
++EXPORT_SYMBOL_GPL(sprd_kbc_unlock_ddr);
++
++/**
++ * sprd_kbc_start_pmsys() - verify the firmware of PMSYS and start it
++ * @trusty: the Trusty device
++ * @addr: physical address of the firmware
++ * @size: size of the firmware with its footer
++ * @footer: the last SPRD_KBC_FOOTER_SIZE bytes of the firmware
++ *
++ * Return: 0 on success, or a negative error number.
++ */
++int sprd_kbc_start_pmsys(struct device *trusty, phys_addr_t addr, u32 size,
++			 const void *footer)
++{
++	struct kbc_request *req __free(kfree) = kzalloc_obj(*req, GFP_KERNEL);
++
++	if (!req)
++		return -ENOMEM;
++	req->pm_sys.addr = cpu_to_le64(addr);
++	req->pm_sys.size = cpu_to_le32(size);
++	req->pm_sys.map_size = cpu_to_le32(size);
++	memcpy(req->pm_sys.footer, footer, sizeof(req->pm_sys.footer));
++	strscpy_pad(req->pm_sys.name, "pm_sys");
++	return kbc_request(trusty, req, KBC_CMD_VERIFY_ALL);
++}
++EXPORT_SYMBOL_GPL(sprd_kbc_start_pmsys);
++
++MODULE_DESCRIPTION("Unisoc kernelbootcp client");
++MODULE_LICENSE("GPL");
+diff --git a/include/linux/trusty/sprd-kernelbootcp.h b/include/linux/trusty/sprd-kernelbootcp.h
+new file mode 100644
+index 0000000..a67e408
+--- /dev/null
++++ b/include/linux/trusty/sprd-kernelbootcp.h
+@@ -0,0 +1,32 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __LINUX_TRUSTY_SPRD_KERNELBOOTCP_H
++#define __LINUX_TRUSTY_SPRD_KERNELBOOTCP_H
++
++#include <linux/types.h>
++
++#define SPRD_KBC_FOOTER_SIZE	64
++
++struct device;
++
++#if IS_ENABLED(CONFIG_TRUSTY_SPRD_KERNELBOOTCP)
++
++int sprd_kbc_unlock_ddr(struct device *trusty);
++int sprd_kbc_start_pmsys(struct device *trusty, phys_addr_t addr, u32 size,
++			 const void *footer);
++
++#else
++
++static inline int sprd_kbc_unlock_ddr(struct device *trusty)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int sprd_kbc_start_pmsys(struct device *trusty, phys_addr_t addr,
++				       u32 size, const void *footer)
++{
++	return -EOPNOTSUPP;
++}
++
++#endif
++
++#endif /* __LINUX_TRUSTY_SPRD_KERNELBOOTCP_H */

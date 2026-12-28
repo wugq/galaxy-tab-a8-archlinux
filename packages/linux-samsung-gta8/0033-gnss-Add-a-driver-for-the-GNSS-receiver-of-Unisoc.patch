@@ -1,0 +1,484 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 07:47:14 +0000
+Subject: [PATCH 33/39] gnss: Add a driver for the GNSS receiver of Unisoc
+
+The receiver is a part of the Wi-Fi and Bluetooth chip. The PMSYS
+coprocessor calculates the position and sends NMEA sentences over an
+rpmsg channel. The receiver only runs while its device is open. Stop it
+before the system is suspended and start it again afterwards.
+---
+ drivers/gnss/Kconfig  |  13 ++
+ drivers/gnss/Makefile |   4 +
+ drivers/gnss/sprd.c   | 423 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 440 insertions(+)
+ create mode 100644 drivers/gnss/sprd.c
+
+diff --git a/drivers/gnss/Kconfig b/drivers/gnss/Kconfig
+index d7fe265..0de474e 100644
+--- a/drivers/gnss/Kconfig
++++ b/drivers/gnss/Kconfig
+@@ -41,6 +41,19 @@ config GNSS_SIRF_SERIAL
+ 
+ 	  If unsure, say N.
+ 
++config GNSS_SPRD
++	tristate "Unisoc GNSS receiver support"
++	depends on RPMSG && WLAN_UWE5622
++	help
++	  Say Y here if you have a Unisoc SoC with a UWE5622 (Marlin3-Lite)
++	  chip.  The receiver is a part of this chip and sends its data through
++	  the PMSYS coprocessor.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called gnss-sprd.
++
++	  If unsure, say N.
++
+ config GNSS_UBX_SERIAL
+ 	tristate "u-blox GNSS receiver support"
+ 	depends on SERIAL_DEV_BUS
+diff --git a/drivers/gnss/Makefile b/drivers/gnss/Makefile
+index bb2cbad..20b4673 100644
+--- a/drivers/gnss/Makefile
++++ b/drivers/gnss/Makefile
+@@ -15,6 +15,10 @@ gnss-mtk-y := mtk.o
+ obj-$(CONFIG_GNSS_SIRF_SERIAL)		+= gnss-sirf.o
+ gnss-sirf-y := sirf.o
+ 
++obj-$(CONFIG_GNSS_SPRD)			+= gnss-sprd.o
++gnss-sprd-y := sprd.o
++CFLAGS_sprd.o := -I$(srctree)/drivers/net/wireless/uwe5622/unisocwcn/include
++
+ obj-$(CONFIG_GNSS_UBX_SERIAL)		+= gnss-ubx.o
+ gnss-ubx-y := ubx.o
+ 
+diff --git a/drivers/gnss/sprd.c b/drivers/gnss/sprd.c
+new file mode 100644
+index 0000000..2f9cc5c
+--- /dev/null
++++ b/drivers/gnss/sprd.c
+@@ -0,0 +1,423 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Unisoc GNSS receiver driver
++ *
++ * The receiver is a part of the Wi-Fi and Bluetooth chip, which only measures
++ * the signals. The PMSYS coprocessor calculates the position and sends it as
++ * NMEA sentences in frames:
++ *
++ *   4 bytes	sync, 0x7e each
++ *   1 byte	type
++ *   1 byte	subtype
++ *   2 bytes	length of the payload
++ *   2 bytes	checksum of the bytes above
++ *   n bytes	payload
++ *   2 bytes	checksum of the payload, if there is one
++ *
++ * The numbers in the header and the checksums are big-endian.
++ */
++
++#include <linux/cleanup.h>
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/gnss.h>
++#include <linux/ip.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/rpmsg.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/suspend.h>
++#include <linux/timekeeping.h>
++#include <linux/unaligned.h>
++#include <net/checksum.h>
++
++#include <marlin_platform.h>
++
++#define SPRD_GNSS_SYNC		0x7e
++#define SPRD_GNSS_SYNC_LEN	4
++#define SPRD_GNSS_HEADER_LEN	10
++#define SPRD_GNSS_CSUM_LEN	2
++#define SPRD_GNSS_MAX_PAYLOAD	4096
++
++#define SPRD_GNSS_FRAME(type, subtype)	((type) << 8 | (subtype))
++#define SPRD_GNSS_SET_SYSTEMS	SPRD_GNSS_FRAME(0x01, 0x01)
++#define SPRD_GNSS_ERROR		SPRD_GNSS_FRAME(0x03, 0x0e)
++#define SPRD_GNSS_POWER		SPRD_GNSS_FRAME(0x04, 0x01)
++#define SPRD_GNSS_STOP		SPRD_GNSS_FRAME(0x07, 0x03)
++#define SPRD_GNSS_START		SPRD_GNSS_FRAME(0x07, 0x04)
++#define SPRD_GNSS_NMEA		SPRD_GNSS_FRAME(0x0c, 0x01)
++
++/* The set that the original system uses. It includes GPS and BeiDou. */
++#define SPRD_GNSS_SYSTEMS	0x13
++
++/* The first byte of the payload of SPRD_GNSS_POWER, also in the answer */
++#define SPRD_GNSS_POWER_ON	1
++#define SPRD_GNSS_POWER_OFF	2
++
++/* The payload of SPRD_GNSS_ERROR */
++#define SPRD_GNSS_ERROR_AWAKE	2
++
++#define SPRD_GNSS_POWER_TIMEOUT	msecs_to_jiffies(3000)
++#define SPRD_GNSS_POWER_RETRIES	5
++#define SPRD_GNSS_POWER_MS	200
++#define SPRD_GNSS_STOP_MS	300
++
++struct sprd_gnss {
++	struct rpmsg_device *rpdev;
++	struct gnss_device *gdev;
++	struct notifier_block pm_nb;
++	struct completion power_done;
++	u8 power_state;
++
++	/* Protects the state of the receiver */
++	struct mutex lock;
++	bool open;
++	bool running;
++	bool suspended;
++
++	/* Protects the FIFO of gdev, which only an open device can fill */
++	spinlock_t rx_lock;
++	bool receiving;
++
++	/* The frame that is being received */
++	size_t len;
++	u8 frame[SPRD_GNSS_HEADER_LEN + SPRD_GNSS_MAX_PAYLOAD +
++		 SPRD_GNSS_CSUM_LEN];
++};
++
++static u16 sprd_gnss_csum(const void *data, size_t len)
++{
++	return be16_to_cpu((__force __be16)ip_compute_csum(data, len));
++}
++
++static int sprd_gnss_send(struct sprd_gnss *sg, u16 type, const void *payload,
++			  size_t len)
++{
++	u8 frame[SPRD_GNSS_HEADER_LEN + 8 + SPRD_GNSS_CSUM_LEN];
++	size_t size = SPRD_GNSS_HEADER_LEN;
++
++	if (WARN_ON(len > 8))
++		return -EINVAL;
++
++	memset(frame, SPRD_GNSS_SYNC, SPRD_GNSS_SYNC_LEN);
++	put_unaligned_be16(type, frame + 4);
++	put_unaligned_be16(len, frame + 6);
++	put_unaligned_be16(sprd_gnss_csum(frame, 8), frame + 8);
++	if (len) {
++		memcpy(frame + size, payload, len);
++		put_unaligned_be16(sprd_gnss_csum(payload, len),
++				   frame + size + len);
++		size += len + SPRD_GNSS_CSUM_LEN;
++	}
++	return rpmsg_send(sg->rpdev->ept, frame, size);
++}
++
++static int sprd_gnss_set_power(struct sprd_gnss *sg, u8 state)
++{
++	const u8 payload[] = { state, 0 };
++	int ret;
++
++	WRITE_ONCE(sg->power_state, 0);
++	reinit_completion(&sg->power_done);
++	ret = sprd_gnss_send(sg, SPRD_GNSS_POWER, payload, sizeof(payload));
++	if (ret)
++		return ret;
++	if (!wait_for_completion_timeout(&sg->power_done,
++					 SPRD_GNSS_POWER_TIMEOUT))
++		return -ETIMEDOUT;
++	return READ_ONCE(sg->power_state) == state ? 0 : -EAGAIN;
++}
++
++/* This fails for as long as the chip is not ready after its start */
++static int sprd_gnss_wake(struct sprd_gnss *sg)
++{
++	int i, ret;
++
++	for (i = 0; i < SPRD_GNSS_POWER_RETRIES; i++) {
++		if (i)
++			msleep(SPRD_GNSS_POWER_MS);
++		ret = sprd_gnss_set_power(sg, SPRD_GNSS_POWER_ON);
++		if (ret != -EAGAIN)
++			break;
++	}
++	return ret;
++}
++
++static void sprd_gnss_set_receiving(struct sprd_gnss *sg, bool receiving)
++{
++	guard(spinlock_irqsave)(&sg->rx_lock);
++	sg->receiving = receiving;
++}
++
++static void sprd_gnss_stop(struct sprd_gnss *sg)
++{
++	if (!sg->running)
++		return;
++
++	sprd_gnss_set_receiving(sg, false);
++	sprd_gnss_send(sg, SPRD_GNSS_STOP, NULL, 0);
++	msleep(SPRD_GNSS_STOP_MS);
++	if (sprd_gnss_set_power(sg, SPRD_GNSS_POWER_OFF))
++		dev_warn(&sg->rpdev->dev, "PMSYS does not go to sleep\n");
++	stop_marlin(MARLIN_GNSS);
++	sg->running = false;
++}
++
++static int sprd_gnss_start_chip(void)
++{
++	int i;
++
++	/* Without Wi-Fi, the first start is only the one that calibrates it */
++	for (i = 0; i < 2; i++) {
++		if (start_marlin(MARLIN_GNSS))
++			return -EIO;
++		if (marlin_gnss_ready())
++			return 0;
++		stop_marlin(MARLIN_GNSS);
++	}
++	return -EIO;
++}
++
++static int sprd_gnss_start(struct sprd_gnss *sg)
++{
++	const __le32 systems = cpu_to_le32(SPRD_GNSS_SYSTEMS);
++	__le32 start[2] = {};
++	int ret;
++
++	ret = sprd_gnss_start_chip();
++	if (ret) {
++		dev_err(&sg->rpdev->dev, "the receiver does not start\n");
++		return ret;
++	}
++	sg->running = true;
++
++	/* PMSYS ignores all other frames until it is awake */
++	ret = sprd_gnss_wake(sg);
++	if (ret) {
++		dev_err(&sg->rpdev->dev, "PMSYS does not wake up: %d\n", ret);
++		goto stop;
++	}
++
++	ret = sprd_gnss_send(sg, SPRD_GNSS_SET_SYSTEMS, &systems,
++			     sizeof(systems));
++	if (ret)
++		goto stop;
++
++	sprd_gnss_set_receiving(sg, true);
++	/* The time helps to find the satellites */
++	start[0] = cpu_to_le32(ktime_get_real_seconds());
++	ret = sprd_gnss_send(sg, SPRD_GNSS_START, start, sizeof(start));
++	if (ret)
++		goto stop;
++	return 0;
++
++stop:
++	sprd_gnss_stop(sg);
++	return ret;
++}
++
++static int sprd_gnss_open(struct gnss_device *gdev)
++{
++	struct sprd_gnss *sg = gnss_get_drvdata(gdev);
++	int ret;
++
++	guard(mutex)(&sg->lock);
++	/* The end of the suspend starts the receiver */
++	ret = sg->suspended ? 0 : sprd_gnss_start(sg);
++	sg->open = !ret;
++	return ret;
++}
++
++static void sprd_gnss_close(struct gnss_device *gdev)
++{
++	struct sprd_gnss *sg = gnss_get_drvdata(gdev);
++
++	guard(mutex)(&sg->lock);
++	sg->open = false;
++	sprd_gnss_stop(sg);
++}
++
++static const struct gnss_operations sprd_gnss_ops = {
++	.open = sprd_gnss_open,
++	.close = sprd_gnss_close,
++};
++
++/*
++ * The receiver needs the SDIO bus of its chip to start and to stop, so this
++ * cannot wait until the devices are suspended.
++ */
++static int sprd_gnss_pm_notify(struct notifier_block *nb, unsigned long event,
++			       void *unused)
++{
++	struct sprd_gnss *sg = container_of(nb, struct sprd_gnss, pm_nb);
++
++	guard(mutex)(&sg->lock);
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++		sg->suspended = true;
++		sprd_gnss_stop(sg);
++		break;
++	case PM_POST_SUSPEND:
++		sg->suspended = false;
++		if (sg->open && !sg->running && sprd_gnss_start(sg))
++			dev_err(&sg->rpdev->dev, "failed to start again\n");
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static void sprd_gnss_receive_nmea(struct sprd_gnss *sg, const u8 *data,
++				   size_t len)
++{
++	/* The text can end with zero bytes */
++	len = strnlen(data, len);
++	guard(spinlock_irqsave)(&sg->rx_lock);
++	if (len && sg->receiving)
++		gnss_insert_raw(sg->gdev, data, len);
++}
++
++/* Returns the number of bytes of the frame that are done, 0 if it needs more */
++static size_t sprd_gnss_parse(struct sprd_gnss *sg)
++{
++	const u8 *frame = sg->frame;
++	const u8 *payload = frame + SPRD_GNSS_HEADER_LEN;
++	size_t i, len;
++
++	for (i = 0; i < min_t(size_t, sg->len, SPRD_GNSS_SYNC_LEN); i++)
++		if (frame[i] != SPRD_GNSS_SYNC)
++			return i + 1;
++	if (sg->len < SPRD_GNSS_HEADER_LEN)
++		return 0;
++
++	len = get_unaligned_be16(frame + 6);
++	if (get_unaligned_be16(frame + 8) != sprd_gnss_csum(frame, 8) ||
++	    len > SPRD_GNSS_MAX_PAYLOAD)
++		return 1;
++	if (!len)
++		return SPRD_GNSS_HEADER_LEN;
++	if (sg->len < SPRD_GNSS_HEADER_LEN + len + SPRD_GNSS_CSUM_LEN)
++		return 0;
++	if (get_unaligned_be16(payload + len) != sprd_gnss_csum(payload, len))
++		return 1;
++
++	switch (get_unaligned_be16(frame + 4)) {
++	case SPRD_GNSS_POWER:
++		WRITE_ONCE(sg->power_state, payload[0]);
++		complete(&sg->power_done);
++		break;
++	case SPRD_GNSS_ERROR:
++		if (payload[0] == SPRD_GNSS_ERROR_AWAKE)
++			WRITE_ONCE(sg->power_state, SPRD_GNSS_POWER_ON);
++		complete(&sg->power_done);
++		break;
++	case SPRD_GNSS_NMEA:
++		sprd_gnss_receive_nmea(sg, payload, len);
++		break;
++	}
++	return SPRD_GNSS_HEADER_LEN + len + SPRD_GNSS_CSUM_LEN;
++}
++
++static int sprd_gnss_callback(struct rpmsg_device *rpdev, void *data, int len,
++			      void *priv, u32 src)
++{
++	struct sprd_gnss *sg = dev_get_drvdata(&rpdev->dev);
++	size_t count, done;
++
++	/* The channel is open before the probe */
++	if (!sg)
++		return 0;
++
++	while (len > 0) {
++		count = min_t(size_t, len, sizeof(sg->frame) - sg->len);
++		memcpy(sg->frame + sg->len, data, count);
++		sg->len += count;
++		data += count;
++		len -= count;
++
++		while (sg->len) {
++			done = sprd_gnss_parse(sg);
++			if (!done)
++				break;
++			sg->len -= done;
++			memmove(sg->frame, sg->frame + done, sg->len);
++		}
++	}
++	return 0;
++}
++
++static void sprd_gnss_put_device(void *gdev)
++{
++	gnss_put_device(gdev);
++}
++
++static int sprd_gnss_probe(struct rpmsg_device *rpdev)
++{
++	struct sprd_gnss *sg;
++	int ret;
++
++	sg = devm_kzalloc(&rpdev->dev, sizeof(*sg), GFP_KERNEL);
++	if (!sg)
++		return -ENOMEM;
++	sg->rpdev = rpdev;
++	mutex_init(&sg->lock);
++	spin_lock_init(&sg->rx_lock);
++	init_completion(&sg->power_done);
++
++	sg->gdev = gnss_allocate_device(&rpdev->dev);
++	if (!sg->gdev)
++		return -ENOMEM;
++	/* The callback can use the device until the channel is closed */
++	ret = devm_add_action_or_reset(&rpdev->dev, sprd_gnss_put_device,
++				       sg->gdev);
++	if (ret)
++		return ret;
++	sg->gdev->ops = &sprd_gnss_ops;
++	sg->gdev->type = GNSS_TYPE_NMEA;
++	gnss_set_drvdata(sg->gdev, sg);
++	dev_set_drvdata(&rpdev->dev, sg);
++
++	sg->pm_nb.notifier_call = sprd_gnss_pm_notify;
++	ret = register_pm_notifier(&sg->pm_nb);
++	if (ret)
++		return ret;
++
++	ret = gnss_register_device(sg->gdev);
++	if (ret)
++		unregister_pm_notifier(&sg->pm_nb);
++	return ret;
++}
++
++static void sprd_gnss_remove(struct rpmsg_device *rpdev)
++{
++	struct sprd_gnss *sg = dev_get_drvdata(&rpdev->dev);
++
++	unregister_pm_notifier(&sg->pm_nb);
++	gnss_deregister_device(sg->gdev);
++}
++
++static const struct rpmsg_device_id sprd_gnss_id_table[] = {
++	{ .name = "data0_gnss" },
++	{ }
++};
++MODULE_DEVICE_TABLE(rpmsg, sprd_gnss_id_table);
++
++/* A channel with a node in the device tree loads the module by its compatible. */
++static const struct of_device_id sprd_gnss_of_match[] = {
++	{ .compatible = "sprd,ums512-gnss" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sprd_gnss_of_match);
++
++static struct rpmsg_driver sprd_gnss_driver = {
++	.drv.name = "gnss-sprd",
++	.drv.of_match_table = sprd_gnss_of_match,
++	.id_table = sprd_gnss_id_table,
++	.probe = sprd_gnss_probe,
++	.callback = sprd_gnss_callback,
++	.remove = sprd_gnss_remove,
++};
++module_rpmsg_driver(sprd_gnss_driver);
++
++MODULE_DESCRIPTION("Unisoc GNSS receiver driver");
++MODULE_LICENSE("GPL");

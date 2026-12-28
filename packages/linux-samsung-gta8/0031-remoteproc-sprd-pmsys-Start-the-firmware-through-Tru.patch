@@ -1,0 +1,304 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 07:47:10 +0000
+Subject: [PATCH 31/39] remoteproc: sprd: pmsys: Start the firmware through
+ Trusty
+
+On the Galaxy Tab A8 the corereset bit stays set when Linux clears it.
+Let Trusty verify and start the firmware if the device tree has the
+property "sprd,trusty".
+
+The power domain driver has sent the processor to deep sleep before. Its
+memory does not answer in this state and stops the bus, so wake it first.
+Also load the calibration data, which the stock system places next to the
+boot code.
+---
+ drivers/remoteproc/Kconfig      |   1 +
+ drivers/remoteproc/sprd_pmsys.c | 192 +++++++++++++++++++++++++++++++-
+ 2 files changed, 190 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/remoteproc/Kconfig b/drivers/remoteproc/Kconfig
+index 60ec758..0296d6c 100644
+--- a/drivers/remoteproc/Kconfig
++++ b/drivers/remoteproc/Kconfig
+@@ -325,6 +325,7 @@ config SPRD_MODEM_REMOTEPROC
+ config SPRD_PMSYS_REMOTEPROC
+ 	tristate "Unisoc PMSYS remoteproc support"
+ 	depends on ARCH_SPRD || COMPILE_TEST
++	depends on TRUSTY_SPRD_KERNELBOOTCP || !TRUSTY_SPRD_KERNELBOOTCP
+ 	select SPRD_REMOTEPROC_COMMON
+ 	help
+ 	  Say y here to support the PMSYS remote processor found on
+diff --git a/drivers/remoteproc/sprd_pmsys.c b/drivers/remoteproc/sprd_pmsys.c
+index 04a1029..a4c7bcd 100644
+--- a/drivers/remoteproc/sprd_pmsys.c
++++ b/drivers/remoteproc/sprd_pmsys.c
+@@ -3,15 +3,18 @@
+  * Copyright (c) 2024 Otto Pflüger
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_platform.h>
+ #include <linux/of_reserved_mem.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ #include <linux/remoteproc.h>
+ #include <linux/reset.h>
++#include <linux/trusty/sprd-kernelbootcp.h>
+ 
+ #include "sprd_common.h"
+ 
+@@ -22,6 +25,16 @@
+ struct sprd_pmsys_info {
+ 	u32 corereset_reg;
+ 	u32 corereset_mask;
++	/* for a start through Trusty */
++	u32 cfg_bus_reg;
++	u32 cfg_bus_sleep_mask;
++	u32 sleep_ctrl_clr_reg;
++	u32 force_deep_sleep_mask;
++	u32 sleep_status_reg;
++	u32 sleep_status_mask;
++	u32 sleep_status_awake;
++	u32 cali_offset;
++	u32 cali_size;
+ };
+ 
+ struct sprd_pmsys {
+@@ -38,6 +51,13 @@ struct sprd_pmsys {
+ 	void __iomem *bootmem;
+ 	size_t bootmem_size;
+ 	bool attached;
++
++	/* Set if only Trusty can start the processor */
++	struct device *trusty;
++	struct regmap *pmu_apb_regs;
++	const char *cali_fw_name;
++	size_t image_size;
++	u8 footer[SPRD_KBC_FOOTER_SIZE];
+ };
+ 
+ static int sprd_pmsys_copy_image(struct sprd_pmsys *p, const struct firmware *fw)
+@@ -75,21 +95,115 @@ static int sprd_pmsys_copy_image(struct sprd_pmsys *p, const struct firmware *fw
+ 	return 0;
+ }
+ 
++static void sprd_pmsys_write_iram(struct sprd_pmsys *p, size_t offset,
++				  const u32 *data, size_t words)
++{
++	size_t i;
++
++	for (i = 0; i < words; i++)
++		writel(data[i], p->bootmem + offset + i * sizeof(u32));
++}
++
++/* The memory of the sleeping processor does not answer, which stops the bus */
++static int sprd_pmsys_wake(struct sprd_pmsys *p)
++{
++	const struct sprd_pmsys_info *info = p->info;
++	u32 val;
++	int ret;
++
++	regmap_clear_bits(p->aon_apb_regs, info->cfg_bus_reg,
++			  info->cfg_bus_sleep_mask);
++	regmap_write(p->pmu_apb_regs, info->sleep_ctrl_clr_reg,
++		     info->force_deep_sleep_mask);
++
++	ret = regmap_read_poll_timeout(p->pmu_apb_regs, info->sleep_status_reg,
++				       val, (val & info->sleep_status_mask) ==
++				       info->sleep_status_awake,
++				       1000, 500000);
++	if (ret)
++		dev_err(p->dev, "processor does not wake up: 0x%x\n", val);
++	return ret;
++}
++
++static int sprd_pmsys_load_cali(struct sprd_pmsys *p)
++{
++	const struct firmware *fw;
++	u32 *data;
++	int ret;
++
++	ret = request_firmware(&fw, p->cali_fw_name, p->dev);
++	if (ret)
++		return ret;
++
++	if (fw->size > p->info->cali_size) {
++		dev_err(p->dev, "calibration firmware too large\n");
++		ret = -EINVAL;
++		goto release;
++	}
++
++	data = kzalloc(p->info->cali_size, GFP_KERNEL);
++	if (!data) {
++		ret = -ENOMEM;
++		goto release;
++	}
++	memcpy(data, fw->data, fw->size);
++	sprd_pmsys_write_iram(p, p->info->cali_offset, data,
++			      p->info->cali_size / sizeof(u32));
++	kfree(data);
++
++release:
++	release_firmware(fw);
++	return ret;
++}
++
++static int sprd_pmsys_prepare_trusty(struct sprd_pmsys *p,
++				     const struct firmware *fw)
++{
++	int ret;
++
++	if (fw->size < sizeof(p->footer) || fw->size > p->mem_size)
++		return -EINVAL;
++
++	ret = sprd_pmsys_wake(p);
++	if (ret)
++		return ret;
++
++	ret = sprd_kbc_unlock_ddr(p->trusty);
++	if (ret) {
++		dev_err(p->dev, "Trusty does not unlock the memory: %d\n", ret);
++		return ret;
++	}
++
++	regmap_set_bits(p->aon_apb_regs, p->info->corereset_reg,
++			p->info->corereset_mask);
++	msleep(50);
++
++	p->image_size = fw->size;
++	memcpy(p->footer, fw->data + fw->size - sizeof(p->footer),
++	       sizeof(p->footer));
++
++	return sprd_pmsys_load_cali(p);
++}
++
+ static int sprd_pmsys_load(struct rproc *rproc, const struct firmware *fw)
+ {
+ 	struct sprd_pmsys *p = rproc->priv;
+ 	const struct firmware *sys_fw;
+-	size_t i;
+ 	int ret;
+ 
++	if (p->trusty) {
++		ret = sprd_pmsys_prepare_trusty(p, fw);
++		if (ret)
++			return ret;
++	}
++
+ 	if (p->iram_data) {
+ 		if (p->iram_words * sizeof(u32) > p->bootmem_size) {
+ 			dev_err(p->dev, "iram bootcode too large\n");
+ 			return -ENOMEM;
+ 		}
+ 
+-		for (i = 0; i < p->iram_words; i++)
+-			writel(p->iram_data[i], (u32 __iomem *)p->bootmem + i);
++		sprd_pmsys_write_iram(p, 0, p->iram_data, p->iram_words);
+ 
+ 		return sprd_pmsys_copy_image(p, fw);
+ 	}
+@@ -119,6 +233,16 @@ static int sprd_pmsys_start(struct rproc *rproc)
+ 
+ 	p->attached = false;
+ 
++	if (p->trusty) {
++		/* Trusty also releases the reset */
++		ret = sprd_kbc_start_pmsys(p->trusty, p->mem_base,
++					   p->image_size, p->footer);
++		if (ret)
++			dev_err(p->dev, "Trusty does not start the firmware: %d\n",
++				ret);
++		return ret;
++	}
++
+ 	ret = reset_control_deassert(p->reset);
+ 	if (ret < 0)
+ 		return ret;
+@@ -199,6 +323,55 @@ static int sprd_pmsys_parse_memory_region(struct sprd_pmsys *p)
+ 	return 0;
+ }
+ 
++static void sprd_pmsys_put_device(void *dev)
++{
++	put_device(dev);
++}
++
++static int sprd_pmsys_init_trusty(struct sprd_pmsys *p)
++{
++	struct device_node *np;
++	struct platform_device *trusty;
++	int ret;
++
++	np = of_parse_phandle(p->dev->of_node, "sprd,trusty", 0);
++	if (!np)
++		return 0;
++
++	if (!p->info->cali_size || !p->iram_data) {
++		of_node_put(np);
++		return -EINVAL;
++	}
++
++	trusty = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!trusty)
++		return -EPROBE_DEFER;
++
++	ret = devm_add_action_or_reset(p->dev, sprd_pmsys_put_device,
++				       &trusty->dev);
++	if (ret)
++		return ret;
++
++	if (!device_is_bound(&trusty->dev))
++		return -EPROBE_DEFER;
++	if (!device_link_add(p->dev, &trusty->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
++		return -EINVAL;
++
++	p->pmu_apb_regs = syscon_regmap_lookup_by_phandle(p->dev->of_node,
++							  "sprd,syscon-pmu-apb");
++	if (IS_ERR(p->pmu_apb_regs))
++		return PTR_ERR(p->pmu_apb_regs);
++
++	ret = of_property_read_string_index(p->dev->of_node, "firmware-name", 1,
++					    &p->cali_fw_name);
++	if (ret)
++		return ret;
++
++	p->trusty = &trusty->dev;
++	return 0;
++}
++
+ static int sprd_pmsys_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -273,6 +446,10 @@ static int sprd_pmsys_probe(struct platform_device *pdev)
+ 		return PTR_ERR(p->aon_apb_regs);
+ 	}
+ 
++	ret = sprd_pmsys_init_trusty(p);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to set up Trusty\n");
++
+ 	p->reset = devm_reset_control_get_optional(dev, NULL);
+ 	if (IS_ERR(p->reset)) {
+ 		dev_err(p->dev, "failed to get pmsys reset\n");
+@@ -311,6 +488,15 @@ static int sprd_pmsys_probe(struct platform_device *pdev)
+ static const struct sprd_pmsys_info ums512_pmsys_info = {
+ 	.corereset_reg = 0x008c,
+ 	.corereset_mask = BIT(0),
++	.cfg_bus_reg = 0x0124,
++	.cfg_bus_sleep_mask = BIT(0),
++	.sleep_ctrl_clr_reg = 0x20cc,
++	.force_deep_sleep_mask = BIT(20),
++	.sleep_status_reg = 0x00d4,
++	.sleep_status_mask = GENMASK(23, 20),
++	.sleep_status_awake = 0x00600000,
++	.cali_offset = 0x49000,
++	.cali_size = 0x5000,
+ };
+ 
+ static const struct sprd_pmsys_info ums9230_pmsys_info = {
