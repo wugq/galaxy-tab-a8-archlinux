@@ -12,7 +12,7 @@ Read this chapter to learn:
 
 ## 1.2. Requirements
 
-- A computer with Arch Linux, x86-64 or aarch64, and 30 GB of free space.
+- An x86-64 computer with Arch Linux, an Internet connection, and 30 GB of free space.
 - A normal user account with a range in `/etc/subuid` and `/etc/subgid`.
 - The Samsung firmware package (stock ROM) of the SM-X200, a ZIP file of about 5 GB.
 
@@ -26,17 +26,21 @@ No other step needs root.
 
 ## 1.3. Building the Images
 
-1. Unpack the `AP` file from the Samsung firmware package, and extract the firmware from it:
+Run the commands in the top directory of the repository.
+The scripts download the Linux source, the Arch Linux packages, and the files of librehat.
+
+1. Unpack the `AP` and `BL` files from the Samsung firmware package, and extract the firmware from them:
 
    ```
-   % bsdtar -xf SM-X200.zip 'AP_*'
-   % tools/extract-firmware.sh AP_*.tar.md5
+   % bsdtar -xf FIRMWARE.zip 'AP_*' 'BL_*'
+   % tools/extract-firmware.sh AP_*.tar.md5 BL_*.tar.md5
    ```
 
-   The `AP` file contains the system of the ROM.
+   Replace `FIRMWARE.zip` with the name of the package.
+   The `AP` file contains the system of the ROM, and the `BL` file contains the firmware that starts before it.
    A `.tar.md5` file is a tar archive with its checksum at the end.
 
-2. Select the device tree for the motion sensor of the tablet in `local.conf`:
+2. Select the device tree for the [motion sensor](hardware/motion-sensor.md) of the tablet in `local.conf`:
 
    ```
    GTA8_DTB=ums512-samsung-gta8-bmi220.dtb
@@ -47,8 +51,9 @@ No other step needs root.
    | Bosch BMI320 | `ums512-samsung-gta8.dtb` (default) |
    | Bosch BMI220 | `ums512-samsung-gta8-bmi220.dtb` |
 
-   With the wrong device tree, only the motion sensor does not work.
-   It can be changed after the installation, see [Boot Settings](02-installing.md#29-boot-settings).
+   The device trees differ only in this sensor.
+   If the sensor is unknown, use the default.
+   If the screen does not rotate after the installation, select the other one, see [Boot Settings](02-installing.md#210-boot-settings).
 
 3. Build the packages and the images:
 
@@ -57,7 +62,7 @@ No other step needs root.
    % tools/build-image.sh
    ```
 
-The images are in `out/`.
+When both commands succeed, `out/` contains `boot.img`, `dtbo.img`, `rootfs.img`, and `SHA256SUMS`.
 
 ## 1.4. Settings
 
@@ -76,13 +81,15 @@ Settings are optional and in `local.conf`:
 To change a package of this repository:
 
 1. Edit the files in `packages/`.
-2. Increase `pkgrel` in the PKGBUILD.
+2. Increase `pkgver` of a `device-*` package, or `pkgrel` of another package, in the PKGBUILD.
 3. Update the checksums and build the package:
 
    ```
    % tools/update-checksums.sh PACKAGE
    % tools/build-packages.sh PACKAGE
    ```
+
+4. Install the package from `build/repo/` on the tablet, see [Updating](02-installing.md#29-updating), or build a new image with `tools/build-image.sh`.
 
 ## 1.6. Updating the Kernel
 

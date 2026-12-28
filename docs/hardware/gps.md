@@ -2,72 +2,290 @@
 
 ## Hardware
 
-The receiver is part of the Unisoc UWE5622, the chip for Wi-Fi and Bluetooth.
-Its firmware is in the `gnssmodem` partition.
-The stock system reaches it through PMSYS, a coprocessor of the SoC with signed firmware.
+The GNSS receiver is a part of the Unisoc UWE5622 (Marlin3-Lite), the chip for Wi-Fi and Bluetooth.
+It receives GPS and BeiDou.
+
+The receiver only measures the signals of the satellites.
+PMSYS, a Cortex-M4 coprocessor in the SoC, calculates the position.
+Three parts have to run before Linux gets a position:
+
+| Part | Task | Firmware | Connection to Linux |
+| --- | --- | --- | --- |
+| Receiver in the UWE5622 | Measures the signals | `gnssmodem.bin` | SDIO, for the firmware and the power |
+| PMSYS | Calculates the position | `pm_sys.bin`, signed by Samsung | Mailbox and shared memory |
+| Trusty, the secure system of the SoC | Verifies and starts PMSYS | In the bootloader partitions | Secure monitor calls |
+
+The measurements go from the receiver to PMSYS over a serial line with 3.25 Mbaud.
+Linux has no part in this connection and does not configure its pins.
 
 ## State
 
-The receiver gets a position on Arch Linux with test modules.
-The packages of this repository do not contain the driver yet, so the image has no GPS.
+GPS works with the packages of this repository.
+Applications get the position from the location service GeoClue, which starts the receiver on demand.
 
-Results of the first position, with the tablet at a window and without data from the network:
+Results with the tablet at a window and without data about the satellites from the network:
 
 | Item | Result |
 | --- | --- |
-| Time to the first position | About 6 minutes |
-| Time to a position after a stop and a new start | 40 seconds |
-| Satellites | 5 at the first position, then 6, GPS and BeiDou |
-| Signal | 16 to 29 dB-Hz |
-| Movement of the position in 30 seconds | 0.4 m at most |
-| Location service (GeoClue) | Receives the position through a local socket |
+| Time to the first position after a start of the tablet | 6 to 7 minutes, 377 and 434 seconds |
+| Time to a position after a stop and a new start | 40 seconds, with the test modules before the packages |
+| Satellites | 5 at the first position, GPS and BeiDou |
+| Signal | 16 to 31 dB-Hz |
+| Open of `/dev/gnss0` | 0.6 seconds, 2.7 seconds when Wi-Fi and Bluetooth are off since the start |
+| First NMEA sentence | 2 to 4 seconds after the start of the open |
+| Suspend with a running receiver | The receiver stops, and starts again after the wake-up |
 
-The stock Android system needed 160 seconds on the same tablet.
+Until the receiver has a position, GeoClue returns the position from Wi-Fi.
+The stock Android system needed 160 seconds for the first position on the same tablet.
 
-## Findings
+## Drivers
 
-The results are from experiments with Nura and Arch Linux on the same tablet.
+The kernel patches 0029 to 0034, 0038, and 0039 of `linux-samsung-gta8` contain the support:
 
-### Start of PMSYS
+| Patch | Module | Task |
+| --- | --- | --- |
+| 0029 | `trusty-core`, `trusty-virtio`, `trusty-ipc` | Connection to Trusty, from the Android sources |
+| 0030 | `sprd-kernelbootcp` | Requests to verify and start a coprocessor |
+| 0031 | `sprd_pmsys` | Loads the firmware of PMSYS (remoteproc) |
+| 0032 | `uwe5622_bsp_sdio` | Loads and calibrates the receiver |
+| 0033 | `gnss-sprd` | Provides `/dev/gnss0` with NMEA 0183 sentences |
+| 0034 | | Device tree |
+| 0038 | `pinctrl-single` | Pins of the sensor bus, see [Effect on the sensors](#effect-on-the-sensors) |
+| 0039 | `sprd_sipc` | Finds the channel again after a restart of PMSYS |
 
-- PMSYS stays in reset after a normal start.
-  Its firmware has to be verified by Trusty, the secure system of the SoC, before it runs.
-- Linux connects to the Trusty service `kernelbootcp`.
-  The first request, `unlock_ddr`, contains a sleep of 50 ms in the secure firmware.
-- The request succeeds when the cores stay on and Linux lets Trusty run during the sleep.
-  On the stock kernel, interrupt SGI 13 tells Linux to let Trusty continue.
-  In the test, a module called Trusty on each core every 10 ms instead.
-- Linux then wakes PMSYS from deep sleep and writes three parts: the firmware from the `pm_sys` partition, a calibration file, and the boot code.
-  The boot code is the property `sprd,iram-data` of the stock device tree and belongs at address `0x800000`.
-  Without it, PMSYS leaves the reset and does not answer.
-- The request `verify_all` checks the firmware and releases the reset.
-- An access to the memory at `0x800000` stops the tablet while PMSYS is in deep sleep.
+PMSYS starts when the system starts.
+The receiver runs only while `/dev/gnss0` is open.
 
-### Start of the receiver
+The location service GeoClue does not open the device.
+It connects to the socket `/run/gta8-gnss.sock` while an application asks for the position.
+systemd(1) then starts `gta8-gnss@.service`, which copies the data from the device to the socket.
+Only the user `geoclue` has access to the socket, so that applications have to ask GeoClue for the position.
 
-- The firmware of the receiver is loaded over SDIO by the driver for Wi-Fi and Bluetooth, built with `CONFIG_WCN_GNSS`.
-- The first start only calibrates the receiver, which then stops.
-  The receiver becomes ready at a second start that finds the calibration data in its memory.
-- PMSYS discards every command until it receives a wake command.
+## Firmware
 
-### Data
+`tools/extract-firmware.sh` takes the files from the stock ROM:
 
-- Channel 7 of the PMSYS mailbox (`data0_gnss`) carries commands and data in both directions.
-  A frame has the start mark `7e7e7e7e`, a type, a subtype, the length, and checksums.
+| File in the ROM | File on the tablet | Size in bytes |
+| --- | --- | --- |
+| `gnssmodem.bin` in `AP` | `gnssmodem.bin` | 596269 |
+| `sharkl5pro_cm4.bin` in `BL` | `sprd/gta8/pm_sys.bin` | 2097152 |
+| `EXEC_CALIBRATE_qmc6308` in the `vendor` file system in `AP` | `sprd/gta8/pmsys-calibration.bin` | 18256 |
 
-  | Frame | Direction | Meaning |
-  | --- | --- | --- |
-  | `04/01`, data `01 00` | To PMSYS | Wake |
-  | `01/01` | To PMSYS | Satellite systems, `0x13` in the stock configuration |
-  | `07/04` | To PMSYS | Start, with the time of the system |
-  | `07/03` | To PMSYS | Stop |
-  | `03/01` | From PMSYS | Version of the firmware |
-  | `0c/01` | From PMSYS | NMEA sentences, once per second |
+The files on the tablet are in `/usr/lib/firmware`.
+The partitions `gnssmodem` and `pm_sys` of the tablet contain the first two files.
+
+## Start of PMSYS
+
+### Memory
+
+| Address | Size | Contents |
+| --- | --- | --- |
+| `0x00800000` | 124 bytes | Boot code |
+| `0x00849000` | 20 KB | Calibration file for the magnetometer, filled with zeros |
+| `0x88000000` | 256 KB | Shared memory of the channels, `0x18000000` for PMSYS |
+| `0x88040000` | 2 MB | Firmware |
+
+The boot code is the property `sprd,iram-data` of the stock device tree.
+Without it, PMSYS leaves the reset and does not answer.
+
+### Registers
+
+| Register | Bits | Meaning |
+| --- | --- | --- |
+| AON APB `0x008c` | 0 | Reset of PMSYS, 1 holds it |
+| AON APB `0x0124` | 0 | Permits the sleep of the bus |
+| PMU APB `0x00cc` | 20 | Forces deep sleep, `0x20cc` clears the bits that are written as 1 |
+| PMU APB `0x00d4` | 23 to 20 | Sleep state, 0 in deep sleep, 6 when awake |
+
+The AON APB registers are at `0x327d0000`, and the PMU APB registers are at `0x327e0000`.
+Linux can set the reset bit.
+A write that clears it has no effect, only Trusty can release the reset.
+
+> [!WARNING]
+> An access to the memory at `0x00800000` during deep sleep stops the bus.
+> The tablet then needs a forced restart.
+
+### Sequence
+
+1. Clear bit 0 of AON APB `0x0124`, write bit 20 to PMU APB `0x20cc`, and wait for the sleep state 6.
+   The power domain driver sends PMSYS to deep sleep when Linux starts.
+2. Send the request `unlock_ddr` to Trusty.
+3. Set the reset bit and wait 50 ms.
+4. Write the calibration file, the boot code, and the firmware.
+5. Register the channels of the mailbox, so that no message of PMSYS is lost.
+6. Send the request `verify_all` to Trusty.
+   Trusty checks the signature of the firmware and releases the reset.
+
+PMSYS opens its channels within 0.1 seconds after the last step.
+
+### Effect on the sensors
+
+The stock system reads the motion, light, proximity, and magnetic sensors with PMSYS.
+Linux reads them itself, with the controller I2C0 on the same pins.
+
+The bootloader configures these pins to sleep together with PMSYS.
+In sleep, the pins neither drive nor sense the lines.
+PMSYS sleeps for the first time about 20 milliseconds after its start.
+From then on, Linux reads both lines as low, every access to a sensor ends with a timeout, and the tablet cannot suspend.
+
+| Register | Pin | Value of the bootloader | Value for Linux |
+| --- | --- | --- | --- |
+| `0x3245063c` | Sensor bus | `0x000a1088` | `0x00081088` |
+| `0x32450640` | Sensor bus | `0x000a1088` | `0x00081088` |
+
+Bit 17 selects the sleep together with PMSYS, `CM4_SLEEP_MODE` in the pin driver of Linux.
+The device tree clears it before the first access to the sensors.
+A transfer that starts while the pins sleep blocks the I2C controller until the tablet restarts.
+
+### Requests to Trusty
+
+The requests go to the service `com.android.trusty.kernelbootcp`.
+A request has 468 bytes, and all numbers are little-endian:
+
+| Offset | Size | Contents |
+| --- | --- | --- |
+| `0x000` | 4 | Command: 0 for `verify_all`, 2 for `unlock_ddr` |
+| `0x004` | 464 | Table of the firmware images |
+
+The table has a fixed place for each coprocessor.
+PMSYS uses these fields, all others are 0:
+
+| Offset in the table | Size | Contents |
+| --- | --- | --- |
+| `0x150` | 8 | Physical address of the firmware |
+| `0x158` | 4 | Size of the firmware |
+| `0x15c` | 4 | Size of the memory, the same value |
+| `0x160` | 64 | Last 64 bytes of the firmware, the AVB footer with the mark `AVBf` |
+| `0x1a0` | 32 | Name `pm_sys` |
+| `0x1c0` | 4 | Load type `0x15` |
+
+For `unlock_ddr`, only the load type is set.
+After a success, Trusty answers with 4 bytes, the command with bit 0 set.
+
+### Processor cores during a request
+
+The service sleeps for 50 ms during `unlock_ddr`.
+Without the following two measures, the answer does not arrive:
+
+- The cores stay on.
+  A core that is powered off loses the timer of Trusty.
+  The driver requests a CPU latency of 0 for the time of the request.
+- Linux calls Trusty again, so that it notices the end of the sleep.
+  The stock kernel does this after the interrupt SGI 13.
+  The driver sends the call `SMC_SC_NOP` on each core every 10 ms.
+
+## Channels
+
+Linux and PMSYS exchange messages through mailbox 1 and data through ring buffers in the shared memory:
+
+| Channel | Buffers | Size to PMSYS | Size from PMSYS | Use |
+| --- | --- | --- | --- | --- |
+| 4 | 2 | `0x180` | `0xb00` | Sensors, unused |
+| 5 | 1 | 0 | `0x500` | Log of PMSYS |
+| 6 | 1 | `0x20` | `0x40` | Control |
+| 7 | 1 | `0xc000` | `0x10000` | GNSS, name `data0_gnss` |
+
+The buffers of channel 7 have half of the size of the stock system.
+With the full size, the four channels do not fit in the shared memory.
+
+## Start of the Receiver
+
+### Addresses
+
+The driver reaches the memory of the receiver over SDIO:
+
+| Address | Contents |
+| --- | --- |
+| `0x40a50000` | Firmware, the first 176128 bytes of `gnssmodem.bin` |
+| `0x40a8d878` | `0xa5` when the receiver is ready |
+| `0x40aabf40` | Chip data, 12 bytes |
+| `0x40aabf4c` | Calibration data, 20 bytes, starts with `0x01314520` when it is valid |
+| `0x40aabf6c` | `0x12345678` after the start of the firmware |
+| `0x40bc8280` | Reset, 1 holds the receiver |
+
+### Two starts
+
+The receiver becomes ready only at the second start:
+
+1. The firmware finds no calibration data at the first start.
+   It calibrates the receiver, writes the data to its memory, and stops.
+2. The firmware finds the calibration data at the second start and gets ready.
+
+A download of the firmware and a power-off clear the data.
+The driver therefore keeps a copy:
+
+1. When Wi-Fi or Bluetooth powers on the chip for the first time, the driver starts the receiver, copies the calibration data, and powers off the receiver.
+2. When an application needs the receiver, the driver powers it on, holds the reset, writes the firmware and the calibration data, and releases the reset.
+3. When there is no copy yet, the driver starts the receiver twice.
+   When the receiver does not get ready, the open of `/dev/gnss0` fails.
+
+The addresses in the original driver of Unisoc, such as `0x40aaff4c` for the calibration data, belong to another chip.
+
+## Data Frames
+
+### Format
+
+Channel 7 carries frames in both directions.
+The numbers in the header and the checksums are big-endian:
+
+| Offset | Size | Contents |
+| --- | --- | --- |
+| 0 | 4 | Start mark `7e 7e 7e 7e` |
+| 4 | 1 | Type |
+| 5 | 1 | Subtype |
+| 6 | 2 | Length *n* of the payload |
+| 8 | 2 | Checksum of bytes 0 to 7 |
+| 10 | *n* | Payload |
+| 10 + *n* | 2 | Checksum of the payload, absent when *n* is 0 |
+
+The checksum is the Internet checksum of RFC 1071.
+For example, the wake command is:
+
+```
+7e 7e 7e 7e 04 01 00 02 fe ff 01 00 fe ff
+```
+
+### Commands to PMSYS
+
+| Frame | Payload | Meaning |
+| --- | --- | --- |
+| `04/01` | `01 00` | Wake |
+| `04/01` | `02 00` | Sleep |
+| `01/01` | 4 bytes, little-endian | Satellite systems, `0x13` in the stock configuration |
+| `07/04` | 4 bytes Unix time, little-endian, and 4 bytes of 0 | Start |
+| `07/03` | None | Stop |
+
+### Frames from PMSYS
+
+| Frame | Payload | Meaning |
+| --- | --- | --- |
+| `04/01` | `01 00` or `02 00` | Wake or sleep succeeded |
+| `03/0e` | `03` | Wake failed, the receiver is not ready |
+| `03/0e` | `02` | Wake failed, PMSYS is awake |
+| `03/01` | Text | Version of the firmware, only after the first wake |
+| `0c/01` | Text | NMEA sentences GGA, RMC, GSA, GSV, and VTG, once per second |
+| `05/01` | Text | Signal level of the radio |
+| `05/03` | Text | Log of the firmware |
+
+The driver discards other frames.
+
+### Sequence
+
+1. Power on the receiver and send the wake command.
+   PMSYS discards every other command before that.
+2. Repeat the command after 200 ms when the answer is `03/0e` with `03`.
+3. Send the satellite systems and the start command.
+   The time in the start command helps to find the satellites.
+4. Send the stop command, wait 300 ms, and send the sleep command.
+5. Wait for the answer and power off the receiver.
+
+The driver stops the receiver before a suspend and starts it again afterwards when the device is open.
+
+> [!NOTE]
+> After a start command without a calibrated receiver, PMSYS does not answer any wake or sleep command until the tablet restarts.
+> Its log then contains `WRONG STATE`.
 
 ## Next Steps
 
-1. Write a driver that keeps the cores on during a request to Trusty and handles SGI 13.
-2. Start PMSYS and the receiver from drivers, including the second start.
-3. Connect channel 7 to the GNSS subsystem of Linux, with start and stop on demand.
-4. Add the location service to the image.
-5. Test suspend with a running receiver.
+1. Send the orbits of the satellites (ephemerides) to PMSYS before the start, so that the first position takes less time.
+2. Measure the time to the first position under an open sky.

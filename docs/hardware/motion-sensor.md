@@ -15,17 +15,19 @@ The tested tablet has the BMI220.
 ## State
 
 The BMI220 works, and the screen rotates with the tablet.
+The BMI320 is not tested.
+
+See [Boot Settings](../02-installing.md#210-boot-settings) to change the device tree.
 
 ## Findings
 
-- The kernel has no support for the BMI220.
+- Linux 7.3 has no support for the BMI220.
   Patches 0020 to 0023 add it to the `bmi270` driver.
 - The BMI220 needs its own initialization data, `bmi220-init-data.fw`.
   The firmware package creates it from the source file of Bosch.
 - The tablet can leave the sensor in a state that rejects the initialization data.
   The driver resets the sensor before loading it.
 - The mounting matrix comes from the device tree, so that the desktop knows the orientation of the sensor.
-
 - By default, KWin rotates the screen only in tablet mode.
   It does not enter tablet mode, because the touchscreen driver also registers as a mouse.
   The image sets automatic rotation to "Always".

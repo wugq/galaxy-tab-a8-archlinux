@@ -47,7 +47,7 @@ Some names link to a page with details.
 | --- | --- | --- | --- |
 | Wi-Fi | Unisoc UWE5622 | `sprdwl_ng` | Works |
 | Bluetooth | Unisoc UWE5622 | `sprdbt_tty` | Works |
-| [GPS](hardware/gps.md) | Unisoc UWE5622 | | Unsupported |
+| [GPS](hardware/gps.md) | Unisoc UWE5622 | `gnss-sprd` | Works |
 
 ## 3.5. Audio and Video
 
