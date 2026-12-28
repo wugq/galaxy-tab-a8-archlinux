@@ -1,0 +1,18 @@
+# Each start of the receiver starts this unit. It has no access to the receiver, and nothing
+# waits for it. It also finishes when the receiver stops earlier, so that the download is
+# not lost. The program does nothing when the last download is less than one hour old.
+
+[Unit]
+Description=Download of the orbits of the GNSS satellites
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/gta8-gnss-assist/gta8-gnss-assist fetch
+TimeoutStartSec=60
+DynamicUser=yes
+User=gta8-gnss-assist
+CacheDirectory=gta8-gnss-assist
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX

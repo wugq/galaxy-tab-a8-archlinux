@@ -1,0 +1,42 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# Not a part of the image: it downloads a file from a server on the Internet when a
+# program uses GPS, which is the decision of the user. GPS works without it.
+
+pkgname=gta8-gnss-assist
+pkgver=1
+pkgrel=1
+pkgdesc='Faster first position of the GNSS receiver of the Samsung Galaxy Tab A8'
+arch=(any)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(GPL-2.0-only)
+depends=(
+  device-samsung-gta8-plasma-mobile
+  'linux-samsung-gta8>=7.3.11-7'
+  python
+  tzdata
+)
+options=(!debug)
+source=(
+  gta8-gnss-assist
+  gta8-gnss-assist.service
+  gta8-gnss-fetch.service
+  receiver.conf
+)
+sha256sums=(
+  54c289425b1476b0b90fa4291cebc784da262004dbd1b735836d87fcfefb4e09
+  1002cbef50e5ddda7d1f463a26112c27090fd1734f36a0cbd2942168e1a6001a
+  c09043a424411869144394b4ea9aebdecddeddf1872258da09b069734a21d7e7
+  19bdc249e3f4d973125f7cff751169c308182ce4a3581863bd590e8a3c27fc10
+)
+
+package() {
+  local unit
+  install -Dm755 -t "$pkgdir/usr/lib/gta8-gnss-assist" gta8-gnss-assist
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
+    gta8-gnss-assist.service gta8-gnss-fetch.service
+  for unit in gta8-gnss@ gta8-gpstest@; do
+    install -Dm644 receiver.conf \
+      "$pkgdir/usr/lib/systemd/system/$unit.service.d/50-assist.conf"
+  done
+}

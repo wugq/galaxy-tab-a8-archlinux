@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Give the orbits of the satellites, the time, and an approximate position to PMSYS.
+
+gta8-gnss-assist fetch    download the orbits to $CACHE_DIRECTORY, needs the network
+gta8-gnss-assist send     write the frames to the standard output, which is /dev/gnss0;
+                          orbits that arrive during the next minute follow
+
+The download is the same file for everybody. The position is the main city of the time
+zone, and stays on the tablet.
+"""
+import gzip
+import http.client
+import io
+import json
+import math
+import os
+import re
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+URL = ("https://igs.bkg.bund.de/root_ftp/IGS/BRDC/{0:%Y}/{0:%j}/"
+       "BRDC00WRD_R_{0:%Y%j}0000_01D_MN.rnx.gz")
+MAX_DOWNLOAD, MAX_TEXT = 8 << 20, 64 << 20
+REFRESH = 3600      # seconds between two downloads
+WAIT = 60           # seconds to wait for the clock and for new orbits
+VALID = 7200        # seconds before and after the reference time of an orbit
+MIN_GPS = 24        # with fewer satellites, the file of the day before is needed too
+
+WEEK = 604800
+GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc).timestamp()
+LEAP_SECONDS = 18
+# From the GPS time to the start of the time scale of each system
+OFFSET = {"G": 0, "C": 1356 * WEEK + 14}
+
+REFERENCE, EPHEMERIDES = b"\x06\x0b", {"G": b"\x06\x0e", "C": b"\x06\x0f"}
+RECORD_LEN = 124
+RECORDS = 7         # in a frame: the GNSS core splits a write after 1024 bytes
+MAX_SATELLITES = 14     # PMSYS keeps no more of GPS
+MIN_ELEVATION = 5
+PAUSE = 1           # second before each frame
+SYNCHRONIZED = Path("/run/systemd/timesync/synchronized")
+# The firmware takes these BeiDou satellites for IGSO ones, and refuses other orbits
+IGSO = {6, 7, 8, 9, 10, 13, 16, 31}
+# What can go wrong with a download
+PROBLEMS = (OSError, ValueError, ArithmeticError, EOFError, zlib.error,
+            http.client.HTTPException)
+# Upper limits of the accuracy classes in meters
+ACCURACY = (2.4, 3.4, 4.85, 6.85, 9.65, 13.65, 24, 48, 96, 192, 384, 768, 1536, 3072, 6144)
+
+
+def gps_time():
+    return time.time() - GPS_EPOCH + LEAP_SECONDS
+
+
+def read_rinex(lines):
+    """Yield (system, satellite, clock time, 27 values) of the GPS and BeiDou records"""
+    lines = iter(lines)
+    for line in lines:
+        if "END OF HEADER" in line:
+            break
+    record = None
+    for line in [*lines, "X"]:
+        if line[:1] == " ":
+            if record is not None:
+                record.append(line)
+            continue
+        if record and len(record) == 8:
+            head = record[0]
+            text = [head[23:].ljust(57)] + [part[4:].ljust(76) for part in record[1:]]
+            fields = [part[i:i + 19].strip() for part in text for i in range(0, len(part), 19)]
+            try:
+                clock = datetime(*map(int, head[4:23].split()), tzinfo=timezone.utc)
+                values = [float(x.replace("D", "e") or 0) for x in fields[:27]]
+                yield head[0], int(head[1:3]), clock.timestamp() - GPS_EPOCH, values
+            except (ValueError, ArithmeticError):
+                pass    # one bad record is no reason to lose the others
+        record = [line] if line[:1] in OFFSET else None
+
+
+def download(day):
+    with urllib.request.urlopen(URL.format(day), timeout=20) as answer:
+        data = answer.read(MAX_DOWNLOAD + 1)
+    if len(data) > MAX_DOWNLOAD:
+        raise ValueError("the download is too large")
+    with gzip.open(io.BytesIO(data)) as file:
+        text = file.read(MAX_TEXT + 1)
+    if len(text) > MAX_TEXT:
+        raise ValueError("the file is too large")
+    return text.decode("ascii", "replace").splitlines()
+
+
+def usable(records, now):
+    """The records that can be of use until the next download"""
+    result = []
+    for system, satellite, clock, values in records:
+        toe = values[21] * WEEK + values[11] + OFFSET[system]
+        if values[24] == 0 and -VALID < toe - now < VALID + REFRESH:
+            result.append([system, satellite, toe, clock, values])
+    return result
+
+
+def modified(cache):
+    try:
+        return cache.stat().st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def recent(cache):
+    stamp = modified(cache)
+    return stamp is not None and 0 <= time.time() - stamp < REFRESH
+
+
+def fetch(cache):
+    if recent(cache):
+        return
+    today, records, now = datetime.now(timezone.utc), [], gps_time()
+    problem = ValueError("no orbits in the download")
+    for day in today, today - timedelta(days=1):
+        try:
+            records += usable(read_rinex(download(day)), now)
+        except PROBLEMS as error:
+            # The file of a new day does not exist at once
+            problem = error
+            if getattr(error, "code", None) != 404:
+                break
+        if len({r[1] for r in records if r[0] == "G"}) >= MIN_GPS:
+            break
+    if not records:
+        raise problem
+    new = cache.with_suffix(".new")
+    new.write_text(json.dumps(records))
+    new.replace(cache)
+
+
+def bits(value, power, size):
+    """The value in units of 2^power, as a two's complement of the size"""
+    scaled = round(value / 2.0 ** power)
+    if not -(1 << size - 1) <= scaled < 1 << size - 1:
+        raise ValueError("a value is out of range")
+    return scaled & (1 << size) - 1
+
+
+def angle(value, power, size):
+    # The angles go around at half a turn, and the units are half turns
+    scaled = round(value / math.pi / 2.0 ** power)
+    return scaled & (1 << size) - 1 if size == 32 else bits(value / math.pi, power, size)
+
+
+def accuracy(meters):
+    return next((i for i, limit in enumerate(ACCURACY) if meters <= limit), 15)
+
+
+def pack(satellite, words, size):
+    """A record: valid, satellite, and words 10 to 1 of the subframes 1 to 3"""
+    record = bytearray(RECORD_LEN)
+    record[:2] = 1, satellite
+    for (subframe, word), value in words.items():
+        if not 0 <= value < 1 << size:
+            raise ValueError("a word is out of range")
+        struct.pack_into("<I", record, 4 + (subframe - 1) * 40 + (10 - word) * 4, value)
+    return bytes(record)
+
+
+def gps_record(satellite, clock, values):
+    """The LNAV message in words of 30 bits, IS-GPS-200 section 20.3.3"""
+    (af0, af1, af2, iode, crs, dn, m0, cuc, e, cus, root_a, toe, cic, omega0, cis,
+     i0, crc, omega, omega_dot, i_dot, l2, week, l2p, ura, health, tgd, iodc) = values
+    iode, iodc = int(iode), int(iodc)
+    m, node, i, w = (angle(x, -31, 32) for x in (m0, omega0, i0, omega))
+    e, a = round(e * 2 ** 33), round(root_a * 2 ** 19)
+    low = 0xffffff
+    return pack(satellite, {
+        (1, 3): (int(week) % 1024 << 20 | (int(l2) & 3) << 18 | accuracy(ura) << 14
+                 | int(health) << 8 | (iodc >> 8 & 3) << 6),
+        (1, 4): (int(l2p) & 1) << 29,
+        (1, 7): bits(tgd, -31, 8) << 6,
+        (1, 8): (iodc & 255) << 22 | int(clock) % WEEK // 16 << 6,
+        (1, 9): bits(af2, -55, 8) << 22 | bits(af1, -43, 16) << 6,
+        (1, 10): bits(af0, -31, 22) << 8,
+        (2, 3): iode << 22 | bits(crs, -5, 16) << 6,
+        (2, 4): angle(dn, -43, 16) << 14 | m >> 24 << 6,
+        (2, 5): (m & low) << 6,
+        (2, 6): bits(cuc, -29, 16) << 14 | e >> 24 << 6,
+        (2, 7): (e & low) << 6,
+        (2, 8): bits(cus, -29, 16) << 14 | a >> 24 << 6,
+        (2, 9): (a & low) << 6,
+        (2, 10): int(toe) // 16 << 14,
+        (3, 3): bits(cic, -29, 16) << 14 | node >> 24 << 6,
+        (3, 4): (node & low) << 6,
+        (3, 5): bits(cis, -29, 16) << 14 | i >> 24 << 6,
+        (3, 6): (i & low) << 6,
+        (3, 7): bits(crc, -5, 16) << 14 | w >> 24 << 6,
+        (3, 8): (w & low) << 6,
+        (3, 9): angle(omega_dot, -43, 24) << 6,
+        (3, 10): iode << 22 | angle(i_dot, -43, 14) << 8,
+    }, 30)
+
+
+def beidou_record(satellite, clock, values):
+    """The D1 message in words of 22 bits without parity, BDS-SIS-ICD-B1I section 5.2"""
+    (af0, af1, af2, aode, crs, dn, m0, cuc, e, cus, root_a, toe, cic, omega0, cis,
+     i0, crc, omega, omega_dot, i_dot, _, week, _, ura, _, tgd1, tgd2) = values
+    toc, toe = int(clock) % WEEK // 8, int(toe) // 8
+    a0, a1, a2 = bits(af0, -33, 24), bits(af1, -50, 22), bits(af2, -66, 11)
+    t1, t2 = round(tgd1 * 1e10) & 1023, round(tgd2 * 1e10) & 1023
+    m, node, i, w = (angle(x, -31, 32) for x in (m0, omega0, i0, omega))
+    e, a = round(e * 2 ** 33), round(root_a * 2 ** 19)
+    n, drift, tilt = angle(dn, -43, 16), angle(omega_dot, -43, 24), angle(i_dot, -43, 14)
+    cuc, cus, cic, cis = (bits(x, -31, 18) for x in (cuc, cus, cic, cis))
+    crc, crs = bits(crc, -6, 18), bits(crs, -6, 18)
+    return pack(satellite, {
+        (1, 2): accuracy(ura),
+        (1, 3): int(week) % 8192 << 9 | toc >> 8,
+        (1, 4): (toc & 0xff) << 14 | t1 << 4 | t2 >> 6,
+        (1, 5): 0,
+        (1, 8): a2 << 7 | a0 >> 17,
+        (1, 9): (a0 & 0x1ffff) << 5 | a1 >> 17,
+        (1, 10): (a1 & 0x1ffff) << 5 | int(aode) & 31,
+        (2, 2): n >> 6,
+        (2, 3): (n & 0x3f) << 16 | cuc >> 2,
+        (2, 4): (cuc & 3) << 20 | m >> 12,
+        (2, 5): (m & 0xfff) << 10 | e >> 22,
+        (2, 6): e & 0x3fffff,
+        (2, 7): cus << 4 | crc >> 14,
+        (2, 8): (crc & 0x3fff) << 8 | crs >> 10,
+        (2, 9): (crs & 0x3ff) << 12 | a >> 20,
+        (2, 10): (a & 0xfffff) << 2 | toe >> 15,
+        (3, 2): toe >> 5 & 0x3ff,
+        (3, 3): (toe & 31) << 17 | i >> 15,
+        (3, 4): (i & 0x7fff) << 7 | cic >> 11,
+        (3, 5): (cic & 0x7ff) << 11 | drift >> 13,
+        (3, 6): (drift & 0x1fff) << 9 | cis >> 9,
+        (3, 7): (cis & 0x1ff) << 13 | tilt >> 1,
+        (3, 8): (tilt & 1) << 21 | node >> 11,
+        (3, 9): (node & 0x7ff) << 11 | w >> 21,
+        (3, 10): (w & 0x1fffff) << 1,
+    }, 22)
+
+
+def elevation(values, since, place):
+    """Degrees above the horizon, a number of seconds after the reference time of the orbit"""
+    (crs, dn, m0, cuc, e, cus, root_a, toe, cic, omega0, cis,
+     i0, crc, omega, omega_dot, i_dot) = values[4:20]
+    earth = 7.2921151467e-5
+    a = root_a ** 2
+    m = eccentric = m0 + (math.sqrt(3.986005e14 / a ** 3) + dn) * since
+    for _ in range(10):
+        eccentric = m + e * math.sin(eccentric)
+    p = omega + math.atan2(math.sqrt(1 - e * e) * math.sin(eccentric), math.cos(eccentric) - e)
+    c, s = math.cos(2 * p), math.sin(2 * p)
+    u = p + cus * s + cuc * c
+    r = a * (1 - e * math.cos(eccentric)) + crs * s + crc * c
+    i = i0 + i_dot * since + cis * s + cic * c
+    node = omega0 + (omega_dot - earth) * since - earth * toe
+    x, y = r * math.cos(u), r * math.sin(u)
+    satellite = (x * math.cos(node) - y * math.cos(i) * math.sin(node),
+                 x * math.sin(node) + y * math.cos(i) * math.cos(node), y * math.sin(i))
+    lat, lon = map(math.radians, place)
+    up = (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
+    way = [q - 6371e3 * k for q, k in zip(satellite, up)]
+    return math.degrees(math.asin(sum(q * k for q, k in zip(way, up)) / math.hypot(*way)))
+
+
+def city(localtime="/etc/localtime"):
+    """Latitude and longitude of the main city of the time zone, or None"""
+    zone = os.path.realpath(localtime).partition("/zoneinfo/")[2]
+    for line in Path("/usr/share/zoneinfo/zone.tab").read_text().splitlines():
+        part = line.split("\t")
+        if line[:1] != "#" and len(part) > 2 and part[2] == zone:
+            result = []
+            for text, size in zip(re.fullmatch(r"([+-]\d+)([+-]\d+)", part[1]).groups(), (2, 3)):
+                value = int(text[1:1 + size]) + int(text[1 + size:3 + size]) / 60
+                result.append(-value if text[0] == "-" else value)
+            return tuple(result)
+    return None
+
+
+def reference(place, now):
+    return REFERENCE + struct.pack("<III4xddi4x", int(now // WEEK), int(now % WEEK),
+                                   int(now % 1 * 1000), *place, 0)
+
+
+def ephemerides(records, place, now):
+    """The frames with the orbits of the visible satellites, the highest ones first"""
+    for system, build in ("G", gps_record), ("C", beidou_record):
+        best = {}
+        for name, satellite, toe, clock, values in records:
+            age = abs(now - toe)
+            if name != system or age >= VALID:
+                continue
+            # PMSYS gets no number that it cannot know
+            if system == "G" and not 1 <= satellite <= 32:
+                continue
+            # The geostationary satellites have another message, and higher numbers are BDS-3
+            # satellites that the firmware does not know
+            if system == "C" and (not 5 < satellite <= 37
+                                  or (values[10] > 6000) != (satellite in IGSO)):
+                continue
+            if satellite not in best or age < best[satellite][0]:
+                best[satellite] = age, now - toe, clock, values
+        visible = []
+        for satellite, (_, since, clock, values) in best.items():
+            try:
+                height = elevation(values, since, place)
+                if height > MIN_ELEVATION:
+                    visible.append((height, build(satellite, clock, values)))
+            except (ValueError, ArithmeticError):
+                pass    # a damaged record
+        visible = [record for _, record in sorted(visible, reverse=True)[:MAX_SATELLITES]]
+        for i in range(0, len(visible), RECORDS):
+            yield EPHEMERIDES[system] + struct.pack("<I", 1) + b"".join(visible[i:i + RECORDS])
+
+
+def write(frame):
+    time.sleep(PAUSE)
+    os.write(1, frame() if callable(frame) else frame)
+
+
+def send(cache):
+    end = time.monotonic() + WAIT
+    while not SYNCHRONIZED.exists():
+        if time.monotonic() > end:
+            sys.exit("The clock is not synchronized")
+        time.sleep(1)
+    place = city()
+    if place is None:
+        sys.exit("The time zone has no city")
+    # The time has to be the current one
+    write(lambda: reference(place, gps_time()))
+    sent = None
+    while True:
+        # Older orbits help until the new ones are there
+        stamp, last = modified(cache), recent(cache) or time.monotonic() > end
+        if stamp != sent:
+            sent = stamp
+            try:
+                records = json.loads(cache.read_text())
+            except (OSError, ValueError):
+                records = []
+            frames = list(ephemerides(records, place, gps_time()))
+            for frame in frames:
+                write(frame)
+            count = sum(len(frame) // RECORD_LEN for frame in frames)
+            print(f"Sent the orbits of {count} satellites", file=sys.stderr)
+        if last:
+            break
+        time.sleep(1)
+
+
+def main():
+    commands = {"fetch": fetch, "send": send}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit("usage: gta8-gnss-assist fetch|send")
+    try:
+        commands[sys.argv[1]](Path(os.environ["CACHE_DIRECTORY"]) / "orbits.json")
+    except PROBLEMS as error:
+        sys.exit(f"{type(error).__name__}: {error}")
+
+
+if __name__ == "__main__":
+    main()

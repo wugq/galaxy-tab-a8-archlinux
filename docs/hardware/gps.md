@@ -43,7 +43,7 @@ The stock Android system needed 160 seconds for the first position on the same t
 
 ## Drivers
 
-The kernel patches 0029 to 0034 and 0038 to 0040 of `linux-samsung-gta8` contain the support:
+The kernel patches 0029 to 0034 and 0038 to 0041 of `linux-samsung-gta8` contain the support:
 
 | Patch | Module | Task |
 | --- | --- | --- |
@@ -56,6 +56,7 @@ The kernel patches 0029 to 0034 and 0038 to 0040 of `linux-samsung-gta8` contain
 | 0038 | `pinctrl-single` | Pins of the sensor bus, see [Effect on the sensors](#effect-on-the-sensors) |
 | 0039 | `sprd_sipc` | Finds the channel again after a restart of PMSYS |
 | 0040 | `gnss-sprd` | Traces the frames, see [Trace](#trace) |
+| 0041 | `gnss-sprd` | Accepts data that helps the receiver, see [Assistance](#assistance) |
 
 PMSYS starts when the system starts.
 The receiver runs only while `/dev/gnss0` is open.
@@ -256,6 +257,9 @@ For example, the wake command is:
 | `04/01` | `01 00` | Wake |
 | `04/01` | `02 00` | Sleep |
 | `01/01` | 4 bytes, little-endian | Satellite systems, `0x13` in the stock configuration |
+| `06/0b` | 40 bytes | Time and approximate position |
+| `06/0e` | 4 bytes and 124 bytes for each satellite | Orbits of GPS satellites |
+| `06/0f` | 4 bytes and 124 bytes for each satellite | Orbits of BeiDou satellites |
 | `07/04` | 4 bytes Unix time, little-endian, and 4 bytes of 0 | Start |
 | `07/03` | None | Stop |
 
@@ -292,6 +296,71 @@ The driver stops the receiver before a suspend and starts it again afterwards wh
 > [!NOTE]
 > After a start command without a calibrated receiver, PMSYS does not answer any wake or sleep command until the tablet restarts.
 > Its log then contains `WRONG STATE`.
+
+## Assistance
+
+Without help, the receiver gets the orbits of the satellites from their signals, which takes long when the signal is weak.
+The package `gta8-gnss-assist` gives the orbits, the time, and an approximate position to PMSYS at each start of the receiver.
+It is not a part of the image, because it downloads a file from a server on the Internet.
+GPS works without it.
+
+Results of one session, tablet indoors with a weak signal, a new start of PMSYS before each test, and a limit of 300 seconds.
+The tests with and without assistance alternated:
+
+| | Time to the first position in seconds | Tests with a position |
+| --- | --- | --- |
+| With assistance | 31, 111, 108, 160, 111, 95 | 6 of 6 |
+| Without assistance | 162, none, 67, 138, none, none | 3 of 6 |
+
+The orbits were on the tablet before each of these tests, so the time of the download is not included.
+
+### Installation
+
+1. Build the package on the computer:
+
+   ```
+   % tools/build-packages.sh gta8-gnss-assist
+   ```
+
+2. Copy `build/repo/gta8-gnss-assist-*.pkg.tar.zst` to the tablet and install it there:
+
+   ```
+   # pacman -U gta8-gnss-assist-*.pkg.tar.zst
+   ```
+
+The package needs `linux-samsung-gta8` 7.3.11-7 or later.
+It works for GeoClue and for the [test program](#test-program).
+
+### Data
+
+| Data | Source |
+| --- | --- |
+| Orbits of the GPS and BeiDou satellites | Public file of the day of the International GNSS Service, from `igs.bkg.bund.de` |
+| Time | Clock of the tablet, after its synchronization |
+| Approximate position | Main city of the time zone, from the time zone database on the tablet |
+
+- The download starts only when a program uses GPS, and at most once per hour after a success.
+- The file grows during the day in UTC.
+  It had 264 KB at 10:28 UTC, and 1.3 MB for a full day.
+  After the start of a new day, the file of the day before is necessary too.
+- The request is the same for every tablet and contains no position, name, or address of a person.
+  The server sees the IP address and the time of the request.
+- The approximate position does not leave the tablet.
+- The receiver does not wait for the download.
+  Without a connection, PMSYS gets the time, the approximate position, and older orbits that are still valid, for up to 2 hours.
+
+### Interface
+
+A write to `/dev/gnss0` is one frame: the type, the subtype, and the payload.
+The driver adds the rest of the [frame](#format).
+It only accepts the frames `06/0b`, `06/0e`, and `06/0f` with the correct length, and only while the receiver runs.
+A write has at most 1024 bytes.
+Only `root` has access to the device.
+
+| Unit | Task | Access |
+| --- | --- | --- |
+| `gta8-gnss-fetch.service` | Downloads the orbits | Network, no device |
+| `gta8-gnss-assist.service` | Writes the frames | Device, no network |
 
 ## Trace
 
@@ -350,7 +419,5 @@ GeoClue gets no data while the program is open.
 
 ## Next Steps
 
-1. Send the time, an approximate position, and the orbits of the satellites (ephemerides) to PMSYS after the start.
-   A test driver did this. One test without other delays gave the first position after 14 seconds.
-   More tests must show how much time this saves.
+1. Repeat the comparison of the [assistance](#assistance) at a window and on other days.
 2. Measure the time to the first position under an open sky.

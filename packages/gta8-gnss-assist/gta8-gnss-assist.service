@@ -1,0 +1,20 @@
+# Each start of the receiver starts this unit. It has no access to the network.
+# The open device keeps the receiver on, so the unit has to stop together with the reader.
+# StopWhenUnneeded= only stops active units, so this cannot be Type=oneshot.
+
+[Unit]
+Description=Assistance data for the GNSS receiver
+StopWhenUnneeded=yes
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/gta8-gnss-assist/gta8-gnss-assist send
+StandardOutput=file:/dev/gnss0
+StandardError=journal
+RuntimeMaxSec=120
+DynamicUser=yes
+User=gta8-gnss-assist
+CacheDirectory=gta8-gnss-assist
+CapabilityBoundingSet=
+PrivateNetwork=yes
+ProtectHome=yes

@@ -18,6 +18,7 @@ The packaging and the defaults follow Nura.
 | `packages/firmware-samsung-gta8` | Firmware of the tablet |
 | `packages/device-samsung-gta8` | Boot image, network, Bluetooth, and audio settings |
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
+| `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/foliate-poppler` | E-book reader that draws PDF files with Poppler, not in the image |
 | `packages/plasma-keyboard-stroke` | Chinese stroke input for the touch keyboard, not in the image |
