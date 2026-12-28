@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 06:15:00 +0000
+Subject: [PATCH] arm64: dts: sprd: gta8: Disable the vibrator
+
+The display and the touchscreen, which are one chip, stop working as soon
+as the vibrator of the SC2730 is used. A restart brings them back. The
+vibrator supply probably feeds this chip on this board, so that it loses
+power when the driver turns the vibration off.
+---
+ arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -694,6 +694,13 @@
+ 	};
+ };
+ 
++&sc2730_pmic {
++	vibrator@1b90 {
++		/* Turning it off also turns off the display and the touchscreen */
++		status = "disabled";
++	};
++};
++
+ /* SC2730 PMIC Fuel Gauge Unit */
+ &sc2730_fgu {
+ 	status = "okay";

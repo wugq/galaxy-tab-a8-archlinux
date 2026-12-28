@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 06:25:00 +0000
+Subject: [PATCH] thermal: sprd: Clear the calibration value before reading it
+
+The sign of the calibration is one bit in the efuse, so the nvmem cell is
+one byte long. sprd_thm_cal_read() copies only this byte into a u32 that
+the probe function does not initialize. The upper bytes keep what was on
+the stack, and the driver can take a positive sign for a negative one.
+
+Clear the value first.
+---
+ drivers/thermal/sprd_thermal.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+--- a/drivers/thermal/sprd_thermal.c
++++ b/drivers/thermal/sprd_thermal.c
+@@ -139,6 +139,8 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* The cell can be shorter than the value */
++	*val = 0;
+ 	memcpy(val, buf, len);
+ 
+ 	kfree(buf);

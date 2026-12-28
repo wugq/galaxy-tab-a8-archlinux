@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=1
+pkgrel=2
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'
@@ -38,11 +38,14 @@ source=(
   0023-arm64-dts-sprd-Add-an-opt-in-Galaxy-Tab-A8-BMI220-va.patch
   0024-dmaengine-sprd-Fix-use-after-free-of-terminated-cycl.patch
   0025-ASoC-sprd-Fix-restarting-a-stopped-PCM-stream.patch
+  0026-arm64-dts-sprd-gta8-Disable-the-vibrator.patch
+  0027-thermal-sprd-Clear-the-calibration-value-before-readi.patch
+  0028-arm64-dts-sprd-ums512-Add-the-thermal-sensors.patch
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
   3f1b5f27fe33fb6b3def62f9604905e85c251b6d644638b4fc6b1eecc1143b01
-  ccb3a613e0d29316eed10385e8f6438815976b8c02184ae5510638bb9150a4c4
+  f0cb638c341bf89ca71f070c4da988864cd21e1e3e78bff578c450813d224cfc
   f07e8b93dffba3a0d274c0680cfaf4f0eaafed7b14da150e64770defca8962cd
   8a3cd36f99fe4bdbcef022fbe731fadd35bde7f10d97afe8d3164b140249535f
   a8c1c40d73dfdffd4b567b5913797a4c30192a4ac81e3c4cf4b677ee76f3b7f8
@@ -60,6 +63,9 @@ sha256sums=(
   f6f531d9f2d20e8d9f658994ad18f2fd74b19add47589a339566fc8a81a66f7d
   1080e1c314d1cf0503a38f0fde40ccf9b8a87466e914df2d57967b97e6992692
   cc6919c1316ada7338d4c0d1c28be5ca4c396990ef5ba18d0f54c48313c18aaf
+  993ec0192db3aaf49492da89d04afe494a82290c1922154b9ff5fc7e7b71fb16
+  8d0159108b3478e940c81554c1f5aad3508ff55b33960d9cd765e0174246caca
+  e76f0aee260fb74591158b5e4cab22965ea0cdc6f4370d907ddcc476a9ff221d
 )
 
 export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname

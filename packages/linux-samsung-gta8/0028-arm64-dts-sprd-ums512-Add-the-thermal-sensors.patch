@@ -1,0 +1,615 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 06:25:00 +0000
+Subject: [PATCH] arm64: dts: sprd: ums512: Add the thermal sensors
+
+Add the three thermal controllers, their calibration data, and a thermal
+zone for each of the 12 sensors. The addresses, the calibration data, and
+the temperatures are those of the stock device tree: the CPUs and the GPU
+slow down from 85 degrees Celsius, and the system shuts down at 110
+degrees.
+---
+ arch/arm64/boot/dts/sprd/ums512.dtsi | 566 ++++++++++++++++++++++++++
+ 1 file changed, 566 insertions(+)
+
+--- a/arch/arm64/boot/dts/sprd/ums512.dtsi
++++ b/arch/arm64/boot/dts/sprd/ums512.dtsi
+@@ -9,6 +9,7 @@
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/power/sprd,ums512-power.h>
+ #include <dt-bindings/reset/sprd,ums512-reset.h>
++#include <dt-bindings/thermal/thermal.h>
+ 
+ / {
+ 	interrupt-parent = <&gic>;
+@@ -57,6 +58,96 @@
+ 					reg = <0x1b 0x1>;
+ 					bits = <0 3>;
+ 				};
++
++				thm1_sen4: thm1-sen4@28 {
++					reg = <0x28 0x1>;
++					bits = <0 8>;
++				};
++
++				thm1_sen3: thm1-sen3@29 {
++					reg = <0x29 0x1>;
++					bits = <0 8>;
++				};
++
++				thm1_sen5: thm1-sen5@2b {
++					reg = <0x2b 0x1>;
++					bits = <0 8>;
++				};
++
++				thm1_sen2: thm1-sen2@2e {
++					reg = <0x2e 0x1>;
++					bits = <0 8>;
++				};
++
++				thm1_sen1: thm1-sen1@2f {
++					reg = <0x2f 0x1>;
++					bits = <0 8>;
++				};
++
++				thm0_sign: thm0-sign@38 {
++					reg = <0x38 0x1>;
++					bits = <0 1>;
++				};
++
++				thm0_ratio: thm0-ratio@38 {
++					reg = <0x38 0x1>;
++					bits = <1 7>;
++				};
++
++				thm0_sen0: thm0-sen0@39 {
++					reg = <0x39 0x1>;
++					bits = <0 8>;
++				};
++
++				thm1_sign: thm1-sign@3c {
++					reg = <0x3c 0x1>;
++					bits = <0 1>;
++				};
++
++				thm1_ratio: thm1-ratio@3c {
++					reg = <0x3c 0x1>;
++					bits = <1 7>;
++				};
++
++				thm1_sen0: thm1-sen0@3d {
++					reg = <0x3d 0x1>;
++					bits = <0 8>;
++				};
++
++				thm2_sign: thm2-sign@3e {
++					reg = <0x3e 0x1>;
++					bits = <0 1>;
++				};
++
++				thm2_ratio: thm2-ratio@3e {
++					reg = <0x3e 0x1>;
++					bits = <1 7>;
++				};
++
++				thm2_sen0: thm2-sen0@3f {
++					reg = <0x3f 0x1>;
++					bits = <0 8>;
++				};
++
++				thm0_sen2: thm0-sen2@40 {
++					reg = <0x40 0x1>;
++					bits = <0 8>;
++				};
++
++				thm0_sen1: thm0-sen1@41 {
++					reg = <0x41 0x1>;
++					bits = <0 8>;
++				};
++
++				thm0_sen4: thm0-sen4@42 {
++					reg = <0x42 0x1>;
++					bits = <0 8>;
++				};
++
++				thm0_sen3: thm0-sen3@43 {
++					reg = <0x43 0x1>;
++					bits = <0 8>;
++				};
+ 			};
+ 		};
+ 	};
+@@ -477,6 +568,114 @@
+ 			clocks = <&ext_32k>;
+ 		};
+ 
++		ap_thm0: thermal@32200000 {
++			compatible = "sprd,ums512-thermal";
++			reg = <0 0x32200000 0 0x10000>;
++			clocks = <&aonapb_gate CLK_THM0_EB>;
++			clock-names = "enable";
++			nvmem-cells = <&thm0_sign>, <&thm0_ratio>;
++			nvmem-cell-names = "thm_sign_cal", "thm_ratio_cal";
++			#thermal-sensor-cells = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			sensor@0 {
++				reg = <0>;
++				nvmem-cells = <&thm0_sen0>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@1 {
++				reg = <1>;
++				nvmem-cells = <&thm0_sen1>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@2 {
++				reg = <2>;
++				nvmem-cells = <&thm0_sen2>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@3 {
++				reg = <3>;
++				nvmem-cells = <&thm0_sen3>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@4 {
++				reg = <4>;
++				nvmem-cells = <&thm0_sen4>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++		};
++
++		ap_thm1: thermal@32210000 {
++			compatible = "sprd,ums512-thermal";
++			reg = <0 0x32210000 0 0x10000>;
++			clocks = <&aonapb_gate CLK_THM1_EB>;
++			clock-names = "enable";
++			nvmem-cells = <&thm1_sign>, <&thm1_ratio>;
++			nvmem-cell-names = "thm_sign_cal", "thm_ratio_cal";
++			#thermal-sensor-cells = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			sensor@0 {
++				reg = <0>;
++				nvmem-cells = <&thm1_sen0>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@1 {
++				reg = <1>;
++				nvmem-cells = <&thm1_sen1>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@2 {
++				reg = <2>;
++				nvmem-cells = <&thm1_sen2>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@3 {
++				reg = <3>;
++				nvmem-cells = <&thm1_sen3>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@4 {
++				reg = <4>;
++				nvmem-cells = <&thm1_sen4>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++
++			sensor@5 {
++				reg = <5>;
++				nvmem-cells = <&thm1_sen5>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++		};
++
++		ap_thm2: thermal@32220000 {
++			compatible = "sprd,ums512-thermal";
++			reg = <0 0x32220000 0 0x10000>;
++			clocks = <&aonapb_gate CLK_THM2_EB>;
++			clock-names = "enable";
++			nvmem-cells = <&thm2_sign>, <&thm2_ratio>;
++			nvmem-cell-names = "thm_sign_cal", "thm_ratio_cal";
++			#thermal-sensor-cells = <1>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			sensor@0 {
++				reg = <0>;
++				nvmem-cells = <&thm2_sen0>;
++				nvmem-cell-names = "sen_delta_cal";
++			};
++		};
++
+ 		top_dvfs_apb_regs: syscon@322a0000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -1374,6 +1573,7 @@
+ 			clock-names = "gpu", "mem", "bus";
+ 			operating-points-v2 = <&gpu_opp_table>;
+ 			power-domains = <&pmu UMS512_POWER_DOMAIN_GPU_TOP>;
++			#cooling-cells = <2>;
+ 			status = "disabled";
+ 		};
+ 
+@@ -1690,4 +1890,370 @@
+ 		clock-frequency = <100000000>;
+ 		clock-output-names = "rco-100m";
+ 	};
++
++	thermal-zones {
++		big0-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm0 0>;
++
++			trips {
++				big0_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big0_passive>;
++					cooling-device = <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big1-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm0 1>;
++
++			trips {
++				big1_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big1_passive>;
++					cooling-device = <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big2-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm0 2>;
++
++			trips {
++				big2_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big2_passive>;
++					cooling-device = <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little0-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm0 3>;
++
++			trips {
++				little0_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little0_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little1-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm0 4>;
++
++			trips {
++				little1_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little1_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		gpu0-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 0>;
++
++			trips {
++				gpu0_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu0_passive>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little2-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 1>;
++
++			trips {
++				little2_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little2_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little3-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 2>;
++
++			trips {
++				little3_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little3_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little4-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 3>;
++
++			trips {
++				little4_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little4_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little5-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 4>;
++
++			trips {
++				little5_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little5_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cputop-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm1 5>;
++
++			trips {
++				cputop_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cputop_passive>;
++					cooling-device = <&CPU0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&CPU7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		gpu1-thermal {
++			polling-delay-passive = <100>;
++			polling-delay = <1000>;
++			thermal-sensors = <&ap_thm2 0>;
++
++			trips {
++				gpu1_passive: passive {
++					temperature = <85000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <110000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu1_passive>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++	};
+ };
