@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:29:52 +0000
+Subject: [PATCH] gnss: sprd: Accept assistance data
+
+Without help, the receiver needs minutes to get the orbits of the
+satellites from their signals. PMSYS also takes the time, an approximate
+position, and the orbits from Linux.
+
+Let user space write these frames to the GNSS device. The driver checks
+the type and the length, and adds the header and the checksums. It
+refuses all other frames, so that it stays in control of the receiver.
+---
+ drivers/gnss/sprd.c | 59 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 56 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gnss/sprd.c b/drivers/gnss/sprd.c
+index d5ca77a..f1e75f7 100644
+--- a/drivers/gnss/sprd.c
++++ b/drivers/gnss/sprd.c
+@@ -47,6 +47,9 @@
+ #define SPRD_GNSS_SET_SYSTEMS	SPRD_GNSS_FRAME(0x01, 0x01)
+ #define SPRD_GNSS_ERROR		SPRD_GNSS_FRAME(0x03, 0x0e)
+ #define SPRD_GNSS_POWER		SPRD_GNSS_FRAME(0x04, 0x01)
++#define SPRD_GNSS_REFERENCE	SPRD_GNSS_FRAME(0x06, 0x0b)
++#define SPRD_GNSS_EPH_GPS	SPRD_GNSS_FRAME(0x06, 0x0e)
++#define SPRD_GNSS_EPH_BEIDOU	SPRD_GNSS_FRAME(0x06, 0x0f)
+ #define SPRD_GNSS_STOP		SPRD_GNSS_FRAME(0x07, 0x03)
+ #define SPRD_GNSS_START		SPRD_GNSS_FRAME(0x07, 0x04)
+ #define SPRD_GNSS_NMEA		SPRD_GNSS_FRAME(0x0c, 0x01)
+@@ -54,6 +57,13 @@
+ /* The set that the original system uses. It includes GPS and BeiDou. */
+ #define SPRD_GNSS_SYSTEMS	0x13
+ 
++/* The time and an approximate position */
++#define SPRD_GNSS_REFERENCE_LEN	40
++
++/* Ephemerides: a header, and a record for each satellite */
++#define SPRD_GNSS_EPH_HEADER_LEN	4
++#define SPRD_GNSS_EPH_RECORD_LEN	124
++
+ /* The first byte of the payload of SPRD_GNSS_POWER, also in the answer */
+ #define SPRD_GNSS_POWER_ON	1
+ #define SPRD_GNSS_POWER_OFF	2
+@@ -100,11 +110,12 @@ static u16 sprd_gnss_csum(const void *data, size_t len)
+ static int sprd_gnss_send(struct sprd_gnss *sg, u16 type, const void *payload,
+ 			  size_t len)
+ {
+-	u8 frame[SPRD_GNSS_HEADER_LEN + 8 + SPRD_GNSS_CSUM_LEN];
++	u8 *frame __free(kfree) = kmalloc(SPRD_GNSS_HEADER_LEN + len +
++					  SPRD_GNSS_CSUM_LEN, GFP_KERNEL);
+ 	size_t size = SPRD_GNSS_HEADER_LEN;
+ 
+-	if (WARN_ON(len > 8))
+-		return -EINVAL;
++	if (!frame)
++		return -ENOMEM;
+ 
+ 	memset(frame, SPRD_GNSS_SYNC, SPRD_GNSS_SYNC_LEN);
+ 	put_unaligned_be16(type, frame + 4);
+@@ -257,9 +268,51 @@ static void sprd_gnss_close(struct gnss_device *gdev)
+ 	sprd_gnss_stop(sg);
+ }
+ 
++static bool sprd_gnss_assistance_valid(u16 type, size_t len)
++{
++	switch (type) {
++	case SPRD_GNSS_REFERENCE:
++		return len == SPRD_GNSS_REFERENCE_LEN;
++	case SPRD_GNSS_EPH_GPS:
++	case SPRD_GNSS_EPH_BEIDOU:
++		return len > SPRD_GNSS_EPH_HEADER_LEN &&
++		       (len - SPRD_GNSS_EPH_HEADER_LEN) %
++		       SPRD_GNSS_EPH_RECORD_LEN == 0;
++	default:
++		return false;
++	}
++}
++
++/*
++ * A write is one frame without the sync, the length, and the checksums. Only
++ * assistance is possible, as other frames would confuse the driver.
++ */
++static int sprd_gnss_write_raw(struct gnss_device *gdev,
++			       const unsigned char *buf, size_t count)
++{
++	struct sprd_gnss *sg = gnss_get_drvdata(gdev);
++	u16 type;
++	int ret;
++
++	if (count < sizeof(type))
++		return -EINVAL;
++	type = get_unaligned_be16(buf);
++	if (!sprd_gnss_assistance_valid(type, count - sizeof(type)))
++		return -EINVAL;
++
++	guard(mutex)(&sg->lock);
++	/* It is off during a suspend, and when the start after it failed */
++	if (!sg->started)
++		return -EIO;
++	ret = sprd_gnss_send(sg, type, buf + sizeof(type),
++			     count - sizeof(type));
++	return ret ?: count;
++}
++
+ static const struct gnss_operations sprd_gnss_ops = {
+ 	.open = sprd_gnss_open,
+ 	.close = sprd_gnss_close,
++	.write_raw = sprd_gnss_write_raw,
+ };
+ 
+ /*

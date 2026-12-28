@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=6
+pkgrel=7
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'
@@ -53,6 +53,7 @@ source=(
   0038-arm64-dts-sprd-gta8-Keep-the-bus-of-the-sensors-awak.patch
   0039-rpmsg-sprd-Find-the-channel-of-a-driver-that-is-alre.patch
   0040-gnss-sprd-Trace-the-frames-of-PMSYS.patch
+  0041-gnss-sprd-Accept-assistance-data.patch
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
@@ -90,6 +91,7 @@ sha256sums=(
   fde742ef89615c780311da5fbfa913d25f103de2f70bb763c3df235e5947ba92
   3a05c6239346ec6e37e01d7bed2640a9f161cfaf599368bde539b5d3c35222e4
   80d9c7a5dff97711ac0cd89804276bba41c47647f4f10464015f65332cc695a5
+  05cefc74a982194f76257b30549edb1fb05c7298e10a44ac5c0826b4d031ebaf
 )
 
 export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname
