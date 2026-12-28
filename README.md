@@ -20,6 +20,7 @@ The packaging and the defaults follow Nura.
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/foliate-poppler` | E-book reader that draws PDF files with Poppler, not in the image |
+| `packages/plasma-keyboard-stroke` | Chinese stroke input for the touch keyboard, not in the image |
 | `tools/` | Build scripts and the package list of the image |
 
 ## Credits
