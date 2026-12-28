@@ -3,12 +3,14 @@
 #
 # Settings (environment or local.conf):
 #   GTA8_DTB        device tree, see packages/device-samsung-gta8/boot.conf
+#   GTA8_LANGUAGES  translations to keep besides English, for example "de fr"
 #   GTA8_MIRROR     Arch Linux ARM mirror
 #   QEMU_AARCH64    static qemu, if binfmt_misc is not set up on the host
 set -euo pipefail
 top=$(cd "$(dirname "$0")/.." && pwd)
 [[ -r $top/local.conf ]] && . "$top/local.conf"
 : "${GTA8_DTB:=ums512-samsung-gta8.dtb}"
+: "${GTA8_LANGUAGES:=}"
 : "${GTA8_MIRROR:=http://mirror.archlinuxarm.org/aarch64}"
 : "${QEMU_AARCH64:=/usr/bin/qemu-aarch64-static}"
 root=$top/build/root
@@ -83,6 +85,13 @@ install_packages() {
   local conf=$top/build/pacman.conf
   sed "s|@TOP@|$top|g; s|@ROOT@|$root|g; s|@MIRROR@|$GTA8_MIRROR|g" \
     "$top/tools/pacman.conf" >"$conf"
+  # Translations and manuals are a sixth of the image. Later updates skip them too.
+  local language skip="usr/share/locale/* !usr/share/locale/locale.alias !usr/share/locale/en*"
+  for language in $GTA8_LANGUAGES; do
+    skip+=" !usr/share/locale/$language/*"
+  done
+  skip+=" usr/share/doc/* usr/share/man/* usr/share/info/* usr/share/gtk-doc/*"
+  sed -i "s|^\[options\]|&\nNoExtract = $skip|" "$conf"
   # The hooks build the boot image, so its settings have to be there before.
   install -Dm644 "$top/packages/device-samsung-gta8/boot.conf" "$root/etc/samsung-gta8/boot.conf"
   sed -i "s/^DTB=.*/DTB=$GTA8_DTB/" "$root/etc/samsung-gta8/boot.conf"
@@ -94,6 +103,8 @@ install_packages() {
     -Sy "${packages[@]}"
   # The next boot.conf is the package's: keep only ours
   rm -f "$root"/etc/samsung-gta8/boot.conf.pac*
+  sed -i "s|^#NoExtract.*|NoExtract = $skip|" "$root/etc/pacman.conf"
+  grep -q '^NoExtract' "$root/etc/pacman.conf"
 }
 
 configure() {
