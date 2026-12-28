@@ -16,7 +16,7 @@ The battery has a separate sensor, which works.
 ## State
 
 The kernel has the driver, `sprd-thermal`, and the device tree describes the sensors.
-The result is not tested on the tablet.
+The sensors and the reduction of the clock speed work.
 
 ## Findings
 
@@ -28,8 +28,14 @@ The result is not tested on the tablet.
 - The driver did not clear the upper bytes of a calibration value of one byte.
   A patch in `packages/linux-samsung-gta8` corrects this.
 
+- The sensors show 36 °C to 41 °C at idle.
+  With full load on all cores for 30 seconds, the highest reading is 95 °C.
+  Without load, it is 61 °C after 24 seconds.
+- With an emulated temperature of 90 °C, the clock speed of the Cortex-A75 cores decreases from step to step.
+- Under load, the clock speed changes often between the maximum and a lower value, and the temperature exceeds 85 °C for a short time.
+- The shutdown at 110 °C is not tested.
+
 ## Next Steps
 
-1. Compare the readings at idle and under load.
-2. Confirm that the clock speed decreases at 85 °C, with an emulated temperature.
-3. Confirm that the readings continue after suspend.
+1. Make the regulation steadier, so that the temperature stays near 85 °C.
+2. Confirm that the readings continue after suspend.

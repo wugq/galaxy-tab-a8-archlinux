@@ -28,7 +28,7 @@ Some names link to a page with details.
 | [USB network](hardware/usb.md) | | `musb-sprd` | Works |
 | [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
 | [Suspend](hardware/suspend.md) | | | Works |
-| [Processor temperature](hardware/temperature.md) | | | Untested |
+| [Processor temperature](hardware/temperature.md) | | | Works |
 
 ## 3.3. Display and Input
 

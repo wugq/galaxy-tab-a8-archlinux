@@ -30,7 +30,7 @@ The results are from experiments with Nura and Arch Linux on the same tablet.
 
   Each combination was tested once, on Arch Linux with test modules.
 - The secure firmware uses a timer of the processor core for the sleep.
-  The timer does not survive when Linux turns the idle core off.
+  The results indicate that the timer is lost when Linux turns the idle core off.
 - On the stock kernel, interrupt SGI 13 tells Linux to let Trusty continue.
   In the test, a module called Trusty on each core every 10 ms instead.
 - The kernel of this repository does not contain the Trusty and PMSYS drivers of these experiments.
