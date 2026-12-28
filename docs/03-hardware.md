@@ -27,7 +27,7 @@ Some names link to a page with details.
 | Charger | SGM41542 | `sgm4154x-charger` | Works |
 | [USB network](hardware/usb.md) | | `musb-sprd` | Works |
 | [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
-| Suspend | | | Untested |
+| Suspend | | | Works |
 | [Processor temperature](hardware/temperature.md) | | | Unsupported |
 
 ## 3.3. Display and Input
