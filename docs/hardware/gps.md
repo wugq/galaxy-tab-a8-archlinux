@@ -20,11 +20,15 @@ These results are from experiments with the Nura system on the same tablet.
   Its firmware has to be verified by Trusty, the secure system of the SoC, before it runs.
 - Linux connects to the Trusty service `kernelbootcp`.
   The first start request stopped in the secure firmware before the verification.
+  The last message in its log is the start of a sleep of 50 ms.
   The cause is unknown.
+- The secure firmware uses a timer of the processor core for this sleep.
+  Linux turns idle cores off, and no code was found that sets this timer again afterwards.
+  It is not tested whether this stops the request.
 - The kernel of this repository does not contain the Trusty and PMSYS drivers of these experiments.
 
 ## Next Steps
 
-1. Find out why the start request stops.
+1. Repeat the start request while the cores stay on.
 2. Start PMSYS with its verified firmware and get an answer on the mailbox.
 3. Connect channel 7 to the GNSS subsystem of Linux.
