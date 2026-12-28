@@ -4,7 +4,7 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=4
+pkgver=6
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -14,7 +14,6 @@ depends=(
   bluez-obex
   device-samsung-gta8
   dnsmasq
-  feedbackd
   geoclue
   plasma-keyboard
   plasma-mobile
@@ -56,7 +55,7 @@ sha256sums=(
   61b9bca4781ad679cd2c11f6af619bf8362eb4f7d3e5fe04141ff8b67a8ea61a
   13ae705b88fc50a0d74f3522a4dbd28256ebb23d09ee950ca4002a23b362787c
   b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b
-  0378d0e7afc6287e43a3ae71d609d90f858f3e7dd7dceb09612e5078150b554f
+  4567cb5607f320b015c6bac57b78bb119d27f45e9aba57e455480d7f0a170055
 )
 
 prepare() {

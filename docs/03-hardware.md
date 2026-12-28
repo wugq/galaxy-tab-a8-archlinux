@@ -27,7 +27,7 @@ Some names link to a page with details.
 | Charger | SGM41542 | `sgm4154x-charger` | Works |
 | [USB network](hardware/usb.md) | | `musb-sprd` | Works |
 | [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
-| Suspend | | | Works |
+| [Suspend](hardware/suspend.md) | | | Works |
 | [Processor temperature](hardware/temperature.md) | | | Unsupported |
 
 ## 3.3. Display and Input
@@ -38,8 +38,8 @@ Some names link to a page with details.
 | GPU | Mali-G52 | `panfrost` | Works |
 | Touchscreen | Novatek NT36523B | `NVT-ts` | Works |
 | Power and volume keys | | `gpio-keys` | Works |
-| Cover switch | Hall sensor | `gpio-keys` | Untested |
-| Vibration | SC2730 | `sc27xx-vibrator` | Untested |
+| Cover switch | Hall sensor | `gpio-keys` | Works |
+| [Vibration](hardware/vibration.md) | | | Unsupported |
 
 ## 3.4. Wireless
 

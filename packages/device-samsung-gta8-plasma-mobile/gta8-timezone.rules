@@ -1,7 +1,12 @@
 // The settings change the time zone and the time synchronization without a password.
-polkit.addRule((action, subject) => {
-  const actions = ["org.freedesktop.timedate1.set-timezone", "org.freedesktop.timedate1.set-ntp"];
-  if (actions.includes(action.id) && subject.active && subject.local) {
+// polkit's JavaScript engine does not know arrow functions.
+polkit.addRule(function (action, subject) {
+  if (
+    (action.id == "org.freedesktop.timedate1.set-timezone" ||
+      action.id == "org.freedesktop.timedate1.set-ntp") &&
+    subject.active &&
+    subject.local
+  ) {
     return polkit.Result.YES;
   }
 });
