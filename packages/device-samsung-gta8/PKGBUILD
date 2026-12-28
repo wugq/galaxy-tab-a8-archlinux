@@ -5,7 +5,7 @@
 # unchanged is fetched from there.
 
 pkgname=device-samsung-gta8
-pkgver=3
+pkgver=4
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -75,7 +75,7 @@ sha256sums=(
   2324fe184d70469137935ec352b6f79e7cab30c55e53eb417ddc81238fcff44f
   44b9e85b5c645d1f8a86f67cdf6267f4a03d2d79b3dae4e42ce4c51cbf899e60
   d18bb84803274c4b8770b215d069453bc71692a13d2d5be917a05b788aa89f5b
-  3a6bafc33980f1ca07e5bc8a5fa19e8bde6093cd3556ee7c9209a65ea3891b03
+  46d8924d4d337c0733e53ceed5bd956c2e5f54e599dcb245132160cc6ee6a4e0
 )
 
 build() {
