@@ -13,7 +13,8 @@ for udc in /sys/class/udc/*; do
   break
 done
 [ -e "$udc" ] || {
-  echo "no USB device controller" >&2; exit 1
+  echo "no USB device controller" >&2
+  exit 1
 }
 
 if [ ! -d "$gadget" ]; then
@@ -23,8 +24,10 @@ if [ ! -d "$gadget" ]; then
   mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409" \
     "$gadget/functions/ncm.usb0"
   cd "$gadget"
-  echo 0x1d6b >idVendor  # Linux Foundation
-  echo 0x0103 >idProduct # NCM (Ethernet) gadget
+  # Same IDs as Nura. systemd's hwdb has the Linux gadget ID 1d6b:0103 as a server
+  # management port, so NetworkManager on the host would not use DHCP.
+  echo 0x18d1 >idVendor
+  echo 0xd001 >idProduct
   echo Samsung >strings/0x409/manufacturer
   echo "Galaxy Tab A8" >strings/0x409/product
   echo NCM >configs/c.1/strings/0x409/configuration
