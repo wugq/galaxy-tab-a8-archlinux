@@ -1,12 +1,17 @@
+# Prepares the receiver for GPS Test and undoes it afterwards.
 # Two readers would each get only a part of the data, so GeoClue has to wait.
 # This is a separate unit: each command of gta8-gpstest@.service opens the receiver.
 
 [Unit]
-Description=Pause the GNSS receiver of GeoClue
+Description=Pause GeoClue and trace the GNSS receiver
 StopWhenUnneeded=yes
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/systemctl stop gta8-gnss.socket gta8-gnss@*.service
+# The trace has to be on before the receiver starts
+ExecStart=-/usr/bin/mkdir -p /sys/kernel/tracing/instances/gta8-gpstest
+ExecStart=-/usr/bin/sh -c 'echo 1 >/sys/kernel/tracing/instances/gta8-gpstest/events/gnss_sprd/enable'
+ExecStop=-/usr/bin/rmdir /sys/kernel/tracing/instances/gta8-gpstest
 ExecStop=/usr/bin/systemctl --no-block start gta8-gnss.socket

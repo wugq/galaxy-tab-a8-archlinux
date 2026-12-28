@@ -12,7 +12,6 @@ ApplicationWindow {
 
     property var state: ({})
     property bool live: false
-    property bool showPosition: false
     readonly property string source: Qt.application.arguments[Qt.application.arguments.length - 1]
 
     function summary() {
@@ -22,23 +21,30 @@ ApplicationWindow {
         if (s.error)
             return "No connection: " + s.error
         const value = (v, digits) => typeof v === "number" ? v.toFixed(digits) : "-"
-        const place = (v, digits) => showPosition ? value(v, digits) : "hidden"
         const lines = [
+            "PMSYS       " + s.pmsys + (s.power ? ", " + s.power : "") + (s.firmware ? ", " + s.firmware : ""),
             "Status      " + (s.silent ? "no data" : s.fix ? "position found, " + (s.mode === 3 ? "3D" : "2D") : "searching"),
             "Time        " + s.seconds + " s, first position " + (s.first_fix === null ? "-" : "after " + s.first_fix + " s"),
             "Satellites  " + s.used + " used, " + s.received + " received"
         ]
+        if (s.traced)
+            lines.splice(1, 0,
+                         "Receiver    " + (s.receiver || "-") + ", radio level " + (s.radio || "-"),
+                         "Frames      " + s.frames.nmea + " NMEA, " + s.frames.log + " log, " + s.frames.other + " other")
         if (s.fix)
             lines.push("DOP         H " + value(s.hdop, 1) + "  V " + value(s.vdop, 1) + "  P " + value(s.pdop, 1),
-                       "Position    " + place(s.latitude, 6) + "  " + place(s.longitude, 6) + "  altitude " + place(s.altitude, 0) + " m",
+                       "Position    " + value(s.latitude, 6) + "  " + value(s.longitude, 6) + "  altitude " + value(s.altitude, 0) + " m",
                        "Speed       " + value(s.speed, 1) + " km/h")
         lines.push("UTC         " + (s.utc || "-"))
         return lines.join("\n")
     }
     function messages() {
-        const text = live && state.lines ? state.lines.join("\n") : ""
-        return showPosition ? text
-            : text.replace(/\d{4,5}\.\d+,[NSEW]/g, "hidden").replace(/^(\$..GGA,(?:[^,\n]*,){6})-?[\d.]+,M,-?[\d.]+/gm, "$1hidden,M,hidden")
+        if (!live)
+            return ""
+        // The trace starts before the NMEA sentences
+        if (tabs.currentIndex < 2 && !state.traced && state.lines.length)
+            return "This kernel has no trace of the frames. See the tab NMEA."
+        return ([state.steps, state.log, state.lines][tabs.currentIndex] || []).join("\n")
     }
 
     Timer {
@@ -69,15 +75,12 @@ ApplicationWindow {
         spacing: 8
 
         RowLayout {
-            Switch {
-                text: "Show position"
-                onToggled: root.showPosition = checked
-            }
-            Switch {
-                id: pause
-                text: "Pause"
-            }
             Item { Layout.fillWidth: true }
+            Button {
+                id: pause
+                text: checked ? "Continue" : "Pause"
+                checkable: true
+            }
             Button {
                 text: "Restart"
                 onClicked: console.info("gpstest: restart")
@@ -96,25 +99,35 @@ ApplicationWindow {
             columnSpacing: 16
 
             // Messages of the receiver
-            ListView {
-                id: log
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+            ColumnLayout {
                 Layout.preferredWidth: 550
                 Layout.preferredHeight: 300
-                clip: true
-                property var shown: []
-                readonly property string current: root.messages()
-                onCurrentChanged: if (!pause.checked) shown = current.split("\n")
-                model: shown
-                onModelChanged: positionViewAtEnd()
-                delegate: Label {
-                    required property string modelData
-                    width: ListView.view.width
-                    text: modelData
-                    font.family: "monospace"
-                    font.pointSize: 9
-                    wrapMode: Text.WrapAnywhere
+                TabBar {
+                    id: tabs
+                    Layout.fillWidth: true
+                    TabButton { text: "Process" }
+                    TabButton { text: "Firmware log" }
+                    TabButton { text: "NMEA" }
+                }
+                ListView {
+                    id: log
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    property var shown: []
+                    property int tab: 0
+                    readonly property string current: root.messages()
+                    onCurrentChanged: if (!pause.checked || tab !== tabs.currentIndex) { tab = tabs.currentIndex; shown = current.split("\n") }
+                    model: shown
+                    onModelChanged: positionViewAtEnd()
+                    delegate: Label {
+                        required property string modelData
+                        width: ListView.view.width
+                        text: modelData
+                        font.family: "monospace"
+                        font.pointSize: 9
+                        wrapMode: Text.WrapAnywhere
+                    }
                 }
             }
 

@@ -8,6 +8,8 @@ CollectMode=inactive-or-failed
 ExecStart=/usr/lib/gta8-gpstest/relay
 StandardInput=file:/dev/gnss0
 StandardOutput=socket
+# The kernel can be one without the trace
+OpenFile=/sys/kernel/tracing/instances/gta8-gpstest/trace_pipe:trace:read-only,graceful
 StandardError=journal
 DynamicUser=yes
 IgnoreSIGPIPE=no

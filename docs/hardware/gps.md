@@ -292,8 +292,16 @@ The driver stops the receiver before a suspend and starts it again afterwards wh
 ## Test Program
 
 The package `gta8-gpstest` is not a part of the image.
-It shows the NMEA sentences and a list of the satellites.
-The position is hidden until **Show position** is on.
+It shows the state of PMSYS, a list of the satellites, and one of these:
+
+| Tab | Contents |
+| --- | --- |
+| **Process** | Commands to PMSYS, its answers, and the steps of the start from the firmware log |
+| **Firmware log** | All of the log, and the other frames with their type and length |
+| **NMEA** | The NMEA sentences |
+
+The button **Pause** stops the output on the screen, and **Restart** starts the receiver again.
+A kernel without the tracepoint provides only the NMEA sentences and the satellites.
 
 1. Build the package on the computer:
 
@@ -312,8 +320,12 @@ The position is hidden until **Show position** is on.
 
 GeoClue gets no data while the program is open.
 
+> [!WARNING]
+> The window shows the position.
+> Remove it before the publication of a screenshot.
+
 > [!NOTE]
-> While the socket is enabled, every program of a user in the group `wheel` can read the position without GeoClue.
+> While the socket is enabled, every program of a user in the group `wheel` can read the position and the trace without GeoClue.
 > The command `systemctl disable --now gta8-gpstest.socket` closes it.
 
 ## Next Steps

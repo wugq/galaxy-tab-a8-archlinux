@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Show the state of the GNSS receiver.
 
-The socket of gta8-gpstest.socket gives the NMEA data. The receiver runs only while this
-program is connected. The window reads a status file that only this user can read.
+The socket of gta8-gpstest.socket gives the NMEA data, and the trace of the frames between
+the driver and PMSYS. The receiver runs only while this program is connected. The window
+reads a status file that only this user can read.
 """
 import json
 import os
+import re
 import selectors
 import socket
 import subprocess
@@ -20,6 +22,19 @@ WINDOW = "/usr/lib/gta8-gpstest/GpsTest.qml"
 SOCKET = os.environ.get("GPSTEST_SOCKET", "/run/gta8-gpstest.sock")
 SYSTEMS = {"GP": ("G", "GPS"), "BD": ("C", "BeiDou"), "GB": ("C", "BeiDou"),
            "GA": ("E", "Galileo"), "GL": ("R", "GLONASS")}
+FRAME = re.compile(r"(\d+\.\d+): sprd_gnss_frame: (tx|rx) type=(\w+) len=(\d+) payload=(.*)")
+COMMANDS = {"0101": "set the satellite systems", "0704": "start the receiver",
+            "0703": "stop the receiver"}
+REFUSED = {2: "PMSYS is already awake", 3: "the receiver is not ready"}
+# The lines of the log that show the steps of the start and the problems
+STEPS = re.compile(r"FWSTART|ProcessFWIdle|ERR|WRONG")
+
+
+def pmsys():
+    """The state of the coprocessor, from the kernel"""
+    for path in Path("/sys/class/remoteproc").glob("*/state"):
+        return path.read_text().strip()
+    return "not found"
 
 
 def number(text, kind=float):
@@ -55,9 +70,64 @@ class Receiver:
         self.satellites, self.used = {}, {}
         self.first_fix = self.last = None
         self.lines = deque(maxlen=100)
+        self.steps, self.log = deque(maxlen=200), deque(maxlen=200)
+        self.frames = {"nmea": 0, "log": 0, "other": 0}
+        self.trace_start = None
+        self.receiver = self.power = self.firmware = self.radio = ""
 
     def seconds(self):
         return time.monotonic() - self.started
+
+    def line(self, line):
+        if match := FRAME.search(line):
+            stamp, way, kind, size, payload = match.groups()
+            self.frame(float(stamp), way, kind, int(size), bytes.fromhex(payload))
+        else:
+            self.sentence(line)
+
+    def frame(self, stamp, way, kind, size, payload):
+        if self.trace_start is None:
+            self.trace_start = stamp
+        stamp = f"{stamp - self.trace_start:8.3f}"
+        text = payload.decode("ascii", "replace").strip("\0\r\n ")
+        step = None
+        if way == "tx":
+            step = COMMANDS.get(kind, f"command {kind}, {size} bytes")
+            if kind == "0401":
+                step = "wake up" if payload[:1] == b"\1" else "sleep"
+            elif kind == "0704":
+                self.receiver = "starting"
+            elif kind == "0703":
+                self.receiver = "stopping"
+            self.steps.append(f"{stamp} -> {step}")
+            self.log.append(f"{stamp} -> {step}")
+            return
+        self.frames[{"0c01": "nmea", "0503": "log"}.get(kind, "other")] += 1
+        if kind == "0503":
+            for part in text.splitlines():
+                self.log.append(f"{stamp}    {part}")
+                if STEPS.search(part):
+                    self.steps.append(f"{stamp}    {part}")
+            return
+        if kind == "0c01":
+            if self.receiver == "starting":
+                self.receiver, step = "running", "first NMEA sentence"
+        elif kind == "0401":
+            self.power = step = "awake" if payload[:1] == b"\1" else "asleep"
+        elif kind == "030e":
+            step = "refused: " + REFUSED.get(payload[0] if payload else 0, payload.hex())
+            if payload[:1] == b"\2":
+                self.power = "awake"
+        elif kind == "0301":
+            self.firmware = text.removeprefix("VERSION:")
+            step = "firmware " + self.firmware
+        elif kind == "0501":
+            self.radio = text.partition(",")[2].strip()
+        else:
+            self.log.append(f"{stamp} <- frame {kind}, {size} bytes")
+        if step:
+            self.steps.append(f"{stamp} <- {step}")
+            self.log.append(f"{stamp} <- {step}")
 
     def sentence(self, line):
         if not valid(line):
@@ -115,7 +185,10 @@ class Receiver:
         data = {k: v for k, v in self.data.items() if fix or k in ("quality", "used", "utc")}
         return {
             **data, "fix": fix, "satellites": rows, "received": received,
-            "lines": list(self.lines),
+            "lines": list(self.lines), "steps": list(self.steps), "log": list(self.log),
+            "frames": self.frames, "traced": self.trace_start is not None,
+            "pmsys": pmsys(), "power": self.power, "receiver": self.receiver,
+            "firmware": self.firmware, "radio": self.radio,
             "seconds": round(self.seconds()),
             "first_fix": None if self.first_fix is None else round(self.first_fix),
             "silent": self.last is None or now - self.last > 5, "updated": time.time(),
@@ -159,7 +232,7 @@ def main():
                     error, retry = str(problem), time.monotonic() + 3
             restart = False
             for key, _ in watch.select(0.5):
-                data = os.read(key.fd, 4096)
+                data = os.read(key.fd, 65536)
                 if key.fileobj is window.stderr:
                     if not data:
                         watch.unregister(window.stderr)
@@ -172,7 +245,7 @@ def main():
                     continue
                 *lines, rest = (rest + data).split(b"\n")
                 for line in lines:
-                    receiver.sentence(line.decode("ascii", "replace").strip("\0\r "))
+                    receiver.line(line.decode("ascii", "replace").strip("\0\r "))
             if restart and link:
                 watch.unregister(link)
                 link.close()
