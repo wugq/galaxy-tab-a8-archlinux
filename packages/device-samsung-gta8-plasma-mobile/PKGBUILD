@@ -4,38 +4,59 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=3
+pkgver=4
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
 url='https://github.com/librehat/gta8-sm-x200-linux'
 license=(MIT CC0-1.0 GPL-3.0-or-later)
-depends=(device-samsung-gta8 plasma-keyboard plasma-mobile powerdevil rtkit)
+depends=(
+  bluez-obex
+  device-samsung-gta8
+  dnsmasq
+  feedbackd
+  geoclue
+  plasma-keyboard
+  plasma-mobile
+  powerdevil
+  rtkit
+  udisks2
+)
 options=(!debug)
 
 _plasma=6.8.4
 _pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
 _url=https://raw.githubusercontent.com/librehat/pmaports/$_pmaports
 source=(
+  LICENSE
   # Arch's plasma-mobile is built without it (INSTALL_SYSTEMD_SERVICE)
   "https://invent.kde.org/plasma/plasma-mobile/-/raw/v$_plasma/plasma-mobile.service"
   "$_url/main/postmarketos-ui-plasma-mobile/kscreenlockerrc"
   "$_url/device/testing/device-samsung-gta8/kwinoutputconfig.json"
   "$_url/device/testing/device-samsung-gta8/powerdevilrc"
   org.kde.plasma.mobile.homescreen.folio.js
+  "$_url/main/postmarketos-base-ui-plasma/kdewallet.kwl"
+  "$_url/main/postmarketos-base-ui-plasma/kdewallet.salt"
   80-device-samsung-gta8-plasma-mobile.preset
+  gta8-powerdevil.conf
   gta8-qt-mobile.conf
   gta8-taskswitcher.hook
+  gta8-timezone.rules
 )
 sha256sums=(
+  0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
   d3117e175f4c77ff49837dbd23986cc2bc81e0262104f18361f3ebafa22c9d7c
   feb44a8183d43385104eaa7307fbbc6c2b84be05571b711c5e6fc80bde6210c8
   c82e94dee0fbca4811e1e15ecdd204f0464aac94ad3c64cedc39def47c4adfc4
   07bd419093b434951d5a2d8121998d63e1724370b73a46a77c47d5a1902f735f
   e1ea9aa9b2d1b1d62a06cacea68ccf31f20251e6095ac8b9203185e325925acd
+  c284837b4e7f1262a2844a2b52a98475a3f655192489fa01a70c3a6535ceda34
+  786e097683f48193c41ac14756e7cdaf0314acb97919c26838b7530d0996041f
   a0c4750f8f6d1982a5ca6cf92cdbd132d35a989bcbb6ae2c7045da62577c84ef
-  c7d42a1f142792f45fa8999cf1c24753c6bc04e3d102cc147b3525bb4d19126c
+  61b9bca4781ad679cd2c11f6af619bf8362eb4f7d3e5fe04141ff8b67a8ea61a
+  13ae705b88fc50a0d74f3522a4dbd28256ebb23d09ee950ca4002a23b362787c
   b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b
+  0378d0e7afc6287e43a3ae71d609d90f858f3e7dd7dceb09612e5078150b554f
 )
 
 prepare() {
@@ -50,8 +71,16 @@ package() {
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" \
     80-device-samsung-gta8-plasma-mobile.preset
   install -Dm644 -t "$pkgdir/etc/xdg" kscreenlockerrc kwinoutputconfig.json powerdevilrc
+  install -Dm644 gta8-powerdevil.conf \
+    "$pkgdir/usr/lib/systemd/user/plasma-powerdevil.service.d/samsung-gta8.conf"
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d" gta8-timezone.rules
+  # A wallet without a password: its password dialog gets no input from the on-screen
+  # keyboard (https://bugs.kde.org/435183).
+  install -Dm600 -t "$pkgdir/etc/skel/.local/share/kwalletd" kdewallet.{kwl,salt}
   install -Dm644 -t "$pkgdir/usr/lib/environment.d" gta8-qt-mobile.conf
   install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" gta8-taskswitcher.hook
   install -Dm644 -t "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.mobile/contents/plasmoidsetupscripts" \
     org.kde.plasma.mobile.homescreen.folio.js
+
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
 }

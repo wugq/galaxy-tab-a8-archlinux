@@ -25,8 +25,8 @@ Some names link to a page with details.
 | microSD slot | | `sdhci_sprd_r11` | Untested |
 | Battery gauge | SC2730 | `sc27xx-fgu` | Works |
 | Charger | SGM41542 | `sgm4154x-charger` | Works |
-| USB network | | `musb-sprd` | Works |
-| USB devices (host mode) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
+| [USB network](hardware/usb.md) | | `musb-sprd` | Works |
+| [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
 | Suspend | | | Untested |
 | [Processor temperature](hardware/temperature.md) | | | Unsupported |
 

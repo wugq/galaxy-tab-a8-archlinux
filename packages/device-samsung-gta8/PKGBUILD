@@ -5,7 +5,7 @@
 # unchanged is fetched from there.
 
 pkgname=device-samsung-gta8
-pkgver=4
+pkgver=5
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -28,7 +28,7 @@ depends=(
   wireless-regdb
   zram-generator
 )
-backup=(etc/samsung-gta8/boot.conf)
+backup=(etc/machine-info etc/samsung-gta8/boot.conf)
 options=(!strip !debug)
 
 _pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
@@ -39,6 +39,7 @@ source=(
   "$_url/sprd-bt.service"
   "$_url/ucm-HiFi.conf"
   "$_url/ucm-samsung-gta8.conf"
+  LICENSE
   10-gta8-sshd.conf
   50-gta8-networkmanager.conf
   80-device-samsung-gta8.preset
@@ -46,10 +47,17 @@ source=(
   51-gta8-pulseaudio.conf
   95-gta8-mkbootimg.hook
   boot.conf
+  gta8-iio-sensor-proxy.conf
+  gta8-logind.conf
+  gta8-machine-info
   gta8-mkbootimg
   gta8-mkinitcpio.conf
   gta8-modules.conf
+  gta8-oomd-app.conf
+  gta8-oomd-slice.conf
+  gta8-oomd-user.conf
   gta8-pacman-init.service
+  gta8-pulseaudio.pa
   gta8-usb-network.service
   gta8-zram.conf
   linux-samsung-gta8.preset
@@ -61,17 +69,25 @@ sha256sums=(
   169b1ca79a3406d418716fa03f856a7e494fa4bf935dede2870379b847830ea6
   780691f42cf32415740d4d3d44164422940790d3334b4268b2de39aa46f75559
   9a216442bc0f1862a7a3da4509fd4c2616829eea3e7457e37dcf21475f189d34
+  0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
   5d778fd980215820551cdb1efc33dbf1a781893ab0fdc6483715df244ff1b5e9
-  b439f3da136aab779533bdf58e5bafaeb0dca2611bce61088239fb4f66ef5d4c
-  21e0c088ece08ccb8b1d3500a048b8543a43a442997804ddc90242dc8b61c37d
+  dcc017a7cc1ac1174b99d1896f5c6a0670c84d84b04c27cf8c545d7e3cae3190
+  63b0f454d8f543e807a206c343e45a1ecfda3972086031d5ee9cdf523648d0df
   fa8c83bfc32d43c4641d252e6663626c7168667877c667b022e89d865412a8fc
   205e87512b7fd277430e629e9efd76366bc4a753e03923d2909ddc7a3651df5c
   496e43fd64c2485bb2b4aa48c4a7cb6cc238f7901eb1d7b0a72545d9819794e3
   2db1c72a6e256cbef5301536fb45dc9308d0bbc484ff318d22d38339c973df85
+  764f3c457700339dffa329bf2eec6505b8f61c4b710bf76f0abfa9f864c72a85
+  c254334217491827a4b8453f7efc29aec1f1a11c0a1b07d5d525ba8e2727f1c3
+  cfadcb7bf6ca2af12962b9118ccbac3396bb17266a44c12d580d30a51a401b27
   a74003639b9b4f1aeccc7045ceb6f67c11b79d602419f52ea3309de876912433
-  de137ae452851a49998819a08f9b91b00b79cee8ba7829d2d0ccece009465e60
+  99265f39957f111bcd1492307585d1790087607d9a01c81a080ec7ed9284c490
   9b971fcc4e75cfca376c8ffa26221a6b2cd5561e3219826f50b0664ecbc6d69b
+  1f8d58c2da35ef5ac4b25c531a2e3e32d848976fb996b5398966052c998a3156
+  fc84c429ea382437e19fe3ed8e760c0bfa7804af289fa7cfab55827d3dee34a3
+  3c71ca21f3540388c4b1b76dcc43d9592380855166ae035b5f6283fd34079561
   2d9e3777e0184ac4e2c08e8e968f917223cf086cd914c132061b9f9b04ee231e
+  14a0f4caec0420f14428a11b6438302afe29d31d36e389ac1e113ecf176cf93f
   2324fe184d70469137935ec352b6f79e7cab30c55e53eb417ddc81238fcff44f
   44b9e85b5c645d1f8a86f67cdf6267f4a03d2d79b3dae4e42ce4c51cbf899e60
   d18bb84803274c4b8770b215d069453bc71692a13d2d5be917a05b788aa89f5b
@@ -113,9 +129,22 @@ package() {
 
   install -Dm644 -t "$pkgdir/usr/share/wireplumber/wireplumber.conf.d" 51-gta8-pulseaudio.conf
 
+  install -Dm644 gta8-pulseaudio.pa "$pkgdir/etc/pulse/default.pa.d/samsung-gta8.pa"
+
   # Defaults
+  local systemd="$pkgdir/usr/lib/systemd"
+  install -Dm644 gta8-machine-info "$pkgdir/etc/machine-info"
+  install -Dm644 gta8-logind.conf "$systemd/logind.conf.d/samsung-gta8.conf"
+  install -Dm644 gta8-iio-sensor-proxy.conf \
+    "$systemd/system/iio-sensor-proxy.service.d/samsung-gta8.conf"
+  install -Dm644 gta8-oomd-slice.conf "$systemd/system/-.slice.d/samsung-gta8.conf"
+  install -Dm644 gta8-oomd-slice.conf "$systemd/system/system.slice.d/samsung-gta8.conf"
+  install -Dm644 gta8-oomd-user.conf "$systemd/system/user@.service.d/samsung-gta8.conf"
+  install -Dm644 gta8-oomd-app.conf "$systemd/user/app.slice.d/samsung-gta8.conf"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" gta8-pacman-init.service
   install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" 99-samsung-gta8-gpu-devfreq.rules
   install -Dm644 gta8-zram.conf "$pkgdir/usr/lib/systemd/zram-generator.conf"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" 80-device-samsung-gta8.preset
+
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
 }

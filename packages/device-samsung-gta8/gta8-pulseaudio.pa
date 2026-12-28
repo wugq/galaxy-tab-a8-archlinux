@@ -1,0 +1,4 @@
+# Lower the volume of music during notification sounds
+load-module module-role-ducking trigger_roles=event,a11y ducking_roles=no_role,music,video,game global=true
+# Switch to a new device, for example Bluetooth headphones
+load-module module-switch-on-connect

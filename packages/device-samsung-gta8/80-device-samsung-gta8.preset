@@ -5,3 +5,4 @@ enable NetworkManager.service
 enable sprd-bt.service
 enable sshd.service
 enable systemd-networkd.service
+enable systemd-oomd.service
