@@ -4,7 +4,7 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=6
+pkgver=7
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -37,6 +37,9 @@ source=(
   "$_url/main/postmarketos-base-ui-plasma/kdewallet.kwl"
   "$_url/main/postmarketos-base-ui-plasma/kdewallet.salt"
   80-device-samsung-gta8-plasma-mobile.preset
+  gta8-geoclue.conf
+  gta8-gnss.socket
+  gta8-gnss@.service
   gta8-powerdevil.conf
   gta8-qt-mobile.conf
   gta8-taskswitcher.hook
@@ -51,7 +54,10 @@ sha256sums=(
   e1ea9aa9b2d1b1d62a06cacea68ccf31f20251e6095ac8b9203185e325925acd
   c284837b4e7f1262a2844a2b52a98475a3f655192489fa01a70c3a6535ceda34
   786e097683f48193c41ac14756e7cdaf0314acb97919c26838b7530d0996041f
-  a0c4750f8f6d1982a5ca6cf92cdbd132d35a989bcbb6ae2c7045da62577c84ef
+  c1281e284ddc730fb68159dacde189b249ed3f7067d64ff759d5edfff1551dc4
+  1bf9c643b61673f9f9de1fe8d07ad772953e6835b06b9e7efb5ac1e4f46f4aa9
+  aa98bdbfaf67479a5b4a7dc7affd09a64286b8f4ab8573b8c5f6a828e3d19365
+  cfe634afa69e7fb7b1b293ec013cfaf34e1e55ff0683bc8accd1b451e128ae4f
   61b9bca4781ad679cd2c11f6af619bf8362eb4f7d3e5fe04141ff8b67a8ea61a
   13ae705b88fc50a0d74f3522a4dbd28256ebb23d09ee950ca4002a23b362787c
   b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b
@@ -73,6 +79,8 @@ package() {
   install -Dm644 gta8-powerdevil.conf \
     "$pkgdir/usr/lib/systemd/user/plasma-powerdevil.service.d/samsung-gta8.conf"
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d" gta8-timezone.rules
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" gta8-gnss.socket gta8-gnss@.service
+  install -Dm644 gta8-geoclue.conf "$pkgdir/etc/geoclue/conf.d/90-samsung-gta8.conf"
   # A wallet without a password: its password dialog gets no input from the on-screen
   # keyboard (https://bugs.kde.org/435183).
   install -Dm600 -t "$pkgdir/etc/skel/.local/share/kwalletd" kdewallet.{kwl,salt}

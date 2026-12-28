@@ -1,0 +1,12 @@
+[Unit]
+Description=NMEA data of the GNSS receiver
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/cat
+StandardInput=file:/dev/gnss0
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+# The end of the connection is not a failure
+IgnoreSIGPIPE=no

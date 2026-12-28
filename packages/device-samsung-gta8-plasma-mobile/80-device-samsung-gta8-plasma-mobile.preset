@@ -1,1 +1,2 @@
+enable gta8-gnss.socket
 enable plasma-mobile.service

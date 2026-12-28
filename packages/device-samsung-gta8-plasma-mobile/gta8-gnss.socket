@@ -1,0 +1,15 @@
+# GeoClue connects here while an application asks for the position. The receiver only runs
+# for that time.
+
+[Unit]
+Description=NMEA data of the GNSS receiver
+
+[Socket]
+ListenStream=/run/gta8-gnss.sock
+Accept=yes
+MaxConnections=1
+SocketUser=geoclue
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target
