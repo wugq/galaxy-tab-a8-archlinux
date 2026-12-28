@@ -24,6 +24,8 @@ They apply to every change, by people and AI agents alike.
    - American spelling, a comma before the last "and" of a list.
    - Commands show a `#` prompt for root and a `%` prompt for a normal user.
    - One sentence per line in the source.
+   - The chapters are building, installing, and hardware. Hardware that needs research has
+     its own page in `docs/hardware/`: hardware, state, findings, next steps.
 7. **Coding standards.** `tools/lint.sh` has no findings before a commit.
    - PKGBUILDs follow the
      [Arch package guidelines](https://wiki.archlinux.org/title/Arch_package_guidelines)
@@ -38,8 +40,7 @@ They apply to every change, by people and AI agents alike.
    - Everything written in the documents is tested or verified. What readers know
      anyway is left out.
    - A document covers its subject evenly. One item does not get a section of its own
-     when the others have one line. Investigations are not part of the documents: the
-     reason for a fix is in the header of its patch.
+     when the others have one line.
 8. **Order of work**: the repository and the image, then the basic hardware one part at a
    time. Cameras and GPS come last.
 9. **Flashing**: only `boot`, `dtbo` and `userdata`. Never `vbmeta` or the partition table.

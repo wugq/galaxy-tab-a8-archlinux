@@ -1,6 +1,6 @@
-# Chapter 1. Hardware
+# Chapter 3. Hardware
 
-## 1.1. Synopsis
+## 3.1. Synopsis
 
 This chapter lists the hardware of the SM-X200 and its state on Arch Linux.
 
@@ -15,8 +15,9 @@ The states are:
 
 Samsung uses parts from several vendors in this model.
 The tables name the parts of the tested tablet.
+Some names link to a page with details.
 
-## 1.2. System
+## 3.2. System
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
@@ -28,9 +29,9 @@ The tables name the parts of the tested tablet.
 | USB network | | `musb-sprd` | Works |
 | USB devices (host mode) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
 | Suspend | | | Untested |
-| Processor temperature | | | Unsupported |
+| [Processor temperature](hardware/temperature.md) | | | Unsupported |
 
-## 1.3. Display and Input
+## 3.3. Display and Input
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
@@ -41,28 +42,28 @@ The tables name the parts of the tested tablet.
 | Cover switch | Hall sensor | `gpio-keys` | Untested |
 | Vibration | SC2730 | `sc27xx-vibrator` | Untested |
 
-## 1.4. Wireless
+## 3.4. Wireless
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
 | Wi-Fi | Unisoc UWE5622 | `sprdwl_ng` | Works |
 | Bluetooth | Unisoc UWE5622 | `sprdbt_tty` | Works |
-| GPS | Unisoc UWE5622 | | Unsupported |
+| [GPS](hardware/gps.md) | Unisoc UWE5622 | | Unsupported |
 
-## 1.5. Audio and Video
+## 3.5. Audio and Video
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
-| Speakers | 4 Awinic AW88266 | `aw88261` | Broken |
-| Headphones, microphones | SC2730 | `sc2730-audio-codec` | Untested |
+| [Speakers](hardware/audio.md) | 4 Awinic AW88266 | `aw88261` | Broken |
+| [Headphones, microphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Untested |
 | Video decoder | | | Unsupported |
-| Front and rear camera | | | Unsupported |
+| [Front and rear camera](hardware/camera.md) | | | Unsupported |
 
-## 1.6. Sensors
+## 3.6. Sensors
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
-| Motion | Bosch BMI220 | `bmi270_i2c` | Untested |
+| [Motion](hardware/motion-sensor.md) | Bosch BMI220 | `bmi270_i2c` | Untested |
 | Light | LTR-308 | `ltrf216a` | Untested |
 | Light and proximity | STK3311 | `stk3310` | Untested |
 | Magnetic field | QMC6308 | `qmc6308` | Untested |

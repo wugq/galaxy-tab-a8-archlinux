@@ -6,11 +6,9 @@ The packaging and the defaults follow Nura.
 
 ## Documentation
 
-1. [Hardware](docs/01-hardware.md)
+1. [Building](docs/01-building.md)
 2. [Installing](docs/02-installing.md)
-3. [Using the System](docs/03-using.md)
-4. [Building](docs/04-building.md)
-5. [Upstream Sources](docs/05-upstream.md)
+3. [Hardware](docs/03-hardware.md)
 
 ## Layout
 
