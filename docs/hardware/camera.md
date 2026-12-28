@@ -9,26 +9,34 @@ The stock file `/vendor/etc/sensor_config.xml` lists them:
 | --- | --- | --- | --- |
 | Rear, 8 MP | GC08A3 | 0x31 | Yes |
 | Rear, 8 MP | HI846 | 0x21 | Yes |
-| Rear, 8 MP | GC8034 | | No |
-| Front, 5 MP | HI556 | 0x28 | Yes |
-| Front, 5 MP | GC5035 | | No |
+| Rear, 8 MP | GC8034 | 0x37 | No |
+| Front, 5 MP | HI556 | 0x20 | Yes, with the wrong address 0x28 |
+| Front, 5 MP | GC5035 | 0x3f | No |
 
-The modules of the tested tablet are not identified.
+The tested tablet has the GC8034 and the HI556.
 
 ## State
 
 The drivers for the camera interface and the image processor load and create 20 video devices.
-No image sensor is detected, so the cameras do not work.
+The device tree does not match the image sensors of the tested tablet, so the cameras do not work.
+Test modules found both image sensors, but no picture was captured yet.
 
 ## Findings
 
-- Reading the chip ID of GC08A3, HI846, and HI556 on I2C bus 6 fails with error -5, no answer.
+- The kernel looks for GC08A3, HI846, and HI556 on I2C bus 6 at 0x31, 0x21, and 0x28.
+  This fails with error -5, no answer.
+- With a client at 0x20, the driver `hi556` finds the front image sensor.
+- The rear image sensor answers at 0x37 with the ID of the GC8034, `0x80` and `0x44` in the registers `0xf0` and `0xf1`.
+  Linux has no driver for it.
+- The voltage register of `vddcamio`, `0x1828` of the power management chip, ignores all writes and reads 0.
+  The driver takes this for 1.2 V. Both image sensors work with the supply as it is.
+- The first capture from the front image sensor stopped the tablet, which needed a forced restart.
+  The cause is not known.
 - The `dw9714` focus driver binds at address 0x0c.
   This does not show that the part exists, because the driver does not check it.
-- GC8034 and GC5035 are not in the device tree and are not tested.
 
 ## Next Steps
 
-1. Identify the modules with the stock system or its logs.
-2. Compare the power supplies, clocks, and reset lines with the stock device tree.
-3. Add the missing image sensors to the device tree.
+1. Find the cause of the stop during the capture.
+2. Correct the address of the HI556 in the device tree.
+3. Add a driver for the GC8034.
