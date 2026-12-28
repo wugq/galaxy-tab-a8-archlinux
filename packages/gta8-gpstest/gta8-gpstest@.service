@@ -1,0 +1,13 @@
+[Unit]
+Description=NMEA data of the GNSS receiver for GPS Test
+Requires=gta8-gpstest-pause.service
+After=gta8-gpstest-pause.service
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/gta8-gpstest/relay
+StandardInput=file:/dev/gnss0
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+IgnoreSIGPIPE=no

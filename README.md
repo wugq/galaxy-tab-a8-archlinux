@@ -18,6 +18,7 @@ The packaging and the defaults follow Nura.
 | `packages/firmware-samsung-gta8` | Firmware of the tablet |
 | `packages/device-samsung-gta8` | Boot image, network, Bluetooth, and audio settings |
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
+| `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `tools/` | Build scripts and the package list of the image |
 
 ## Credits

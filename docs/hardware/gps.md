@@ -277,14 +277,44 @@ The driver discards other frames.
 2. Repeat the command after 200 ms when the answer is `03/0e` with `03`.
 3. Send the satellite systems and the start command.
    The time in the start command helps to find the satellites.
-4. Send the stop command, wait 300 ms, and send the sleep command.
-5. Wait for the answer and power off the receiver.
+4. Wait for the first NMEA sentences.
+   They come within two seconds after the start command.
+   Before that, PMSYS refuses to stop, and the next start can stay without data.
+5. Send the stop command, wait 300 ms, and send the sleep command.
+6. Wait for the answer and power off the receiver.
 
 The driver stops the receiver before a suspend and starts it again afterwards when the device is open.
 
 > [!NOTE]
 > After a start command without a calibrated receiver, PMSYS does not answer any wake or sleep command until the tablet restarts.
 > Its log then contains `WRONG STATE`.
+
+## Test Program
+
+The package `gta8-gpstest` is not a part of the image.
+It shows the NMEA sentences and a list of the satellites.
+The position is hidden until **Show position** is on.
+
+1. Build the package on the computer:
+
+   ```
+   % tools/build-packages.sh gta8-gpstest
+   ```
+
+2. Copy `build/repo/gta8-gpstest-*.pkg.tar.zst` to the tablet and install it there:
+
+   ```
+   # pacman -U gta8-gpstest-*.pkg.tar.zst
+   # systemctl enable --now gta8-gpstest.socket
+   ```
+
+3. Start **GPS Test** in the application list.
+
+GeoClue gets no data while the program is open.
+
+> [!NOTE]
+> While the socket is enabled, every program of a user in the group `wheel` can read the position without GeoClue.
+> The command `systemctl disable --now gta8-gpstest.socket` closes it.
 
 ## Next Steps
 

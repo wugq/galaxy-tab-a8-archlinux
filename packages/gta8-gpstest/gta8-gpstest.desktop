@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GPS Test
+Comment=Show the satellites and the state of the GNSS receiver
+Exec=gta8-gpstest
+Icon=find-location
+Categories=Utility;
+StartupNotify=true

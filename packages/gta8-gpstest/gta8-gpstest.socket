@@ -1,0 +1,14 @@
+# GPS Test connects here. The receiver runs only for that time.
+
+[Unit]
+Description=NMEA data of the GNSS receiver for GPS Test
+
+[Socket]
+ListenStream=/run/gta8-gpstest.sock
+Accept=yes
+MaxConnections=1
+SocketGroup=wheel
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

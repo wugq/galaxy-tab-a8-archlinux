@@ -1,0 +1,12 @@
+# Two readers would each get only a part of the data, so GeoClue has to wait.
+# This is a separate unit: each command of gta8-gpstest@.service opens the receiver.
+
+[Unit]
+Description=Pause the GNSS receiver of GeoClue
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemctl stop gta8-gnss.socket gta8-gnss@*.service
+ExecStop=/usr/bin/systemctl --no-block start gta8-gnss.socket

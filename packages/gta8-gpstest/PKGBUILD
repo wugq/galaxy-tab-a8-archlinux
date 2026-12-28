@@ -1,0 +1,44 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# A test program, which is not a part of the image.
+
+pkgname=gta8-gpstest
+pkgver=1
+pkgrel=1
+pkgdesc='Window with the messages and satellites of the GNSS receiver of the Samsung Galaxy Tab A8'
+arch=(any)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(GPL-2.0-only)
+depends=(
+  device-samsung-gta8-plasma-mobile
+  python
+  qt6-declarative
+)
+options=(!debug)
+source=(
+  GpsTest.qml
+  gta8-gpstest
+  gta8-gpstest-pause.service
+  gta8-gpstest.desktop
+  gta8-gpstest.socket
+  gta8-gpstest@.service
+  relay
+)
+sha256sums=(
+  b79cf7821f529cc872631165b2a624d5cf62839eece5facb818544aac9609222
+  2b4ad07669811acdc282a867414483c07518723438521404797dac68297d55d9
+  feb1ee654432ef7799dc1be7747e1fb2abe8b7c795b597657420ed1ceeec0a48
+  2aac5dccb8ac64e711b762a254ebb497b8b6dc6a89b059aab1d287870ba3b860
+  52fe4b1792303ecea15f057cb52b7636787b7fd9b3a9c8a8ad3ccf88384168bc
+  e6ef45acf2f14bf005982b5a7cd18926f12f056f3ae280d6e390aef24fd934f6
+  debc9a2c63676dc251e707adf32831cfe7bf19dcdf1af74eb0f6068d11c7bd60
+)
+
+package() {
+  install -Dm755 -t "$pkgdir/usr/bin" gta8-gpstest
+  install -Dm755 -t "$pkgdir/usr/lib/gta8-gpstest" relay
+  install -Dm644 -t "$pkgdir/usr/lib/gta8-gpstest" GpsTest.qml
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
+    gta8-gpstest-pause.service gta8-gpstest.socket gta8-gpstest@.service
+  install -Dm644 -t "$pkgdir/usr/share/applications" gta8-gpstest.desktop
+}

@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Show the state of the GNSS receiver.
+
+The socket of gta8-gpstest.socket gives the NMEA data. The receiver runs only while this
+program is connected. The window reads a status file that only this user can read.
+"""
+import json
+import os
+import selectors
+import socket
+import subprocess
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+WINDOW = "/usr/lib/gta8-gpstest/GpsTest.qml"
+# The variable is for tests without a receiver
+SOCKET = os.environ.get("GPSTEST_SOCKET", "/run/gta8-gpstest.sock")
+SYSTEMS = {"GP": ("G", "GPS"), "BD": ("C", "BeiDou"), "GB": ("C", "BeiDou"),
+           "GA": ("E", "Galileo"), "GL": ("R", "GLONASS")}
+
+
+def number(text, kind=float):
+    try:
+        return kind(text)
+    except ValueError:
+        return None
+
+
+def degrees(text, side):
+    """ddmm.mmmm or dddmm.mmmm to degrees"""
+    value = number(text)
+    if value is None or not side:
+        return None
+    value = value // 100 + value % 100 / 60
+    return -value if side in "SW" else value
+
+
+def valid(line):
+    body, star, checksum = line[1:].partition("*")
+    if line[:1] != "$" or not star:
+        return False
+    total = 0
+    for char in body:
+        total ^= ord(char)
+    return number(checksum[:2], lambda t: int(t, 16)) == total
+
+
+class Receiver:
+    def __init__(self):
+        self.started = time.monotonic()
+        self.data = {"quality": 0, "used": 0, "mode": 1}
+        self.satellites, self.used = {}, {}
+        self.first_fix = self.last = None
+        self.lines = deque(maxlen=100)
+
+    def seconds(self):
+        return time.monotonic() - self.started
+
+    def sentence(self, line):
+        if not valid(line):
+            return
+        now = self.last = time.monotonic()
+        self.lines.append(line)
+        part = line[1:].split("*")[0].split(",")
+        talker, name, data = part[0][:2], part[0][2:], self.data
+        if name == "GSV" and talker in SYSTEMS:
+            for i in range(4, len(part) - 3, 4):
+                if part[i]:
+                    self.satellites[talker, part[i]] = (
+                        number(part[i + 1], int), number(part[i + 2], int),
+                        number(part[i + 3], int) or 0, now)
+        elif name == "GSA" and len(part) > 17:
+            self.used[talker] = {number(p, int) for p in part[3:15] if p}
+            if talker == "GP":
+                data["mode"] = number(part[2], int) or 1
+                data["pdop"], data["hdop"], data["vdop"] = map(number, part[15:18])
+        elif name == "GGA" and len(part) > 11:
+            data["quality"] = number(part[6], int) or 0
+            data["used"] = number(part[7], int) or 0
+            data["altitude"] = number(part[9])
+            if data["quality"] and self.first_fix is None:
+                self.first_fix = self.seconds()
+        elif name == "RMC" and len(part) > 9:
+            data["latitude"] = degrees(part[3], part[4])
+            data["longitude"] = degrees(part[5], part[6])
+            data["course"] = number(part[8])
+            if len(part[1]) >= 6 and len(part[9]) == 6:
+                day, clock = part[9], part[1]
+                data["utc"] = (f"20{day[4:]}-{day[2:4]}-{day[:2]} "
+                               f"{clock[:2]}:{clock[2:4]}:{clock[4:6]}")
+        elif name == "VTG" and len(part) > 7:
+            data["speed"] = number(part[7])
+
+    def status(self):
+        now, rows = time.monotonic(), []
+        for (talker, ident), (elevation, azimuth, signal, seen) in self.satellites.items():
+            if now - seen > 4:
+                continue
+            letter, system = SYSTEMS[talker]
+            known = azimuth is not None and elevation is not None
+            rows.append({
+                "name": f"{letter}{int(ident) % 100:02d}", "system": system, "signal": signal,
+                "elevation": elevation if known else None, "azimuth": azimuth,
+                "used": int(ident) in self.used.get(talker, ())
+                or int(ident) % 100 in self.used.get(talker, ()),
+            })
+        rows.sort(key=lambda r: (-r["signal"], r["name"]))
+        # A satellite without a signal is only in the orbit data
+        received = sum(1 for r in rows if r["signal"])
+        fix = self.data["quality"] > 0
+        # 127 and an invalid position mean "unknown"
+        data = {k: v for k, v in self.data.items() if fix or k in ("quality", "used", "utc")}
+        return {
+            **data, "fix": fix, "satellites": rows, "received": received,
+            "lines": list(self.lines),
+            "seconds": round(self.seconds()),
+            "first_fix": None if self.first_fix is None else round(self.first_fix),
+            "silent": self.last is None or now - self.last > 5, "updated": time.time(),
+        }
+
+
+def connect():
+    link = socket.socket(socket.AF_UNIX)
+    link.connect(SOCKET)
+    return link
+
+
+def write(path, status):
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps(status))
+    new.replace(path)
+
+
+def main():
+    folder = Path(os.environ["XDG_RUNTIME_DIR"]) / "gpstest"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / "status.json"
+    path.unlink(missing_ok=True)
+    window = subprocess.Popen(
+        ["qml6", sys.argv[1] if len(sys.argv) > 1 else WINDOW,
+         "--", path.as_uri()],
+        stderr=subprocess.PIPE,
+        env={**os.environ, "QML_XHR_ALLOW_FILE_READ": "1", "QT_FORCE_STDERR_LOGGING": "1"})
+    watch = selectors.DefaultSelector()
+    watch.register(window.stderr, selectors.EVENT_READ)
+    receiver, link, rest, error, written = Receiver(), None, b"", "", 0.0
+    retry = 0.0
+    try:
+        while window.poll() is None:
+            if link is None and time.monotonic() >= retry:
+                try:
+                    link = connect()
+                    watch.register(link, selectors.EVENT_READ)
+                    receiver, rest, error = Receiver(), b"", ""
+                except OSError as problem:
+                    error, retry = str(problem), time.monotonic() + 3
+            restart = False
+            for key, _ in watch.select(0.5):
+                data = os.read(key.fd, 4096)
+                if key.fileobj is window.stderr:
+                    if not data:
+                        watch.unregister(window.stderr)
+                    sys.stderr.buffer.write(data)
+                    sys.stderr.flush()
+                    restart |= b"gpstest: restart" in data
+                    continue
+                if not data:
+                    error, restart = "The receiver stopped", True
+                    continue
+                *lines, rest = (rest + data).split(b"\n")
+                for line in lines:
+                    receiver.sentence(line.decode("ascii", "replace").strip("\0\r "))
+            if restart and link:
+                watch.unregister(link)
+                link.close()
+                # The receiver needs some time to stop
+                link, retry = None, time.monotonic() + 3
+                receiver = Receiver()
+            if time.monotonic() - written >= 1:
+                written = time.monotonic()
+                write(path, {**receiver.status(), "error": error})
+    finally:
+        if window.poll() is None:
+            window.terminate()
+        path.unlink(missing_ok=True)
+
+
+main()
