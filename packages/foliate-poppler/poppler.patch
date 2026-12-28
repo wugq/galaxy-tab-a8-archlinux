@@ -1,0 +1,502 @@
+--- a/src/app.js
++++ b/src/app.js
+@@ -140,6 +140,7 @@
+                 'application/x-fictionbook+xml',
+                 'application/x-zip-compressed-fb2',
+                 'application/vnd.comicbook+zip',
++                'application/pdf',
+             ],
+         })
+         dialog.filters = new Gio.ListStore()
+@@ -410,9 +411,7 @@
+         win.add_legal_section('fflate',
+             'Copyright © 2020 Arjun Barrett',
+             Gtk.License.MIT_X11, null)
+-        win.add_legal_section('PDF.js',
+-            '©Mozilla and individual contributors',
+-            Gtk.License.APACHE_2_0, null)
++        win.add_legal_section('Poppler', null, Gtk.License.GPL_2_0, null)
+         win.present(this.active_window)
+     }
+ })
+--- a/src/book-viewer.js
++++ b/src/book-viewer.js
+@@ -243,6 +243,7 @@
+             'scroll-begin': () => isDiscrete = false,
+             'scroll': (_, dx, dy) => {
+                 if (this.#pinchFactor > 1
++                || this.#webView.pdf.running && this.#webView.zoom_level > 1
+                 || this.viewSettings.scrolled
+                 || this.#dialogOpened) return false
+                 if (isDiscrete) scrollPageAsync(dx, dy)
+@@ -282,6 +283,7 @@
+             const z = webView.zoom_level
+             this.actionGroup.lookup_action('zoom-out').enabled = z > 0.2
+             this.actionGroup.lookup_action('zoom-in').enabled = z < 4
++            if (this.#bookReady) this.#exec('reader.setZoom', z)
+         })
+ 
+         this.actionGroup = utils.addMethods(this, {
+@@ -336,6 +338,7 @@
+             },
+             autohideCursor: view.autohide_cursor,
+         })
++        await this.#exec('reader.setZoom', this.#webView.zoom_level)
+     }
+     #contextMenu() {
+         return true
+@@ -343,6 +346,7 @@
+     open(file) {
+         this.#bookReady = false
+         if (file) this.#path = file.get_path()
++        this.#webView.pdf.open(this.#path)
+         this.#webView.loadURI('foliate:///reader/reader.html')
+             .catch(e => console.error(e))
+     }
+@@ -1003,6 +1007,7 @@
+         importAnnotations(this.root, this.#data)
+     }
+     vfunc_unroot() {
++        this._view.webView.pdf.close()
+         this._navbar.tts_box.kill()
+         this._view.viewSettings.unbindSettings()
+         this._view.fontSettings.unbindSettings()
+--- a/src/data.js
++++ b/src/data.js
+@@ -14,6 +14,8 @@
+         },
+     })
+     bookmarks = new BookmarkModel()
++    // as they are in the file, by location
++    #stored = new Map()
+     constructor(key, views) {
+         this.key = key
+         this.views = views
+@@ -44,6 +46,7 @@
+         const annotations = init
+             ? this.storage.get('annotations', [])
+             : this.annotations.export()
++        if (init) this.#stored = new Map(annotations.map(x => [x.value, x]))
+         await this.addAnnotations(annotations, false)
+         return this
+     }
+@@ -68,6 +71,7 @@
+             const [view, ...views] = this.views
+             const { index } = await view.deleteAnnotation(annotation)
+             this.annotations.delete(annotation, index)
++            this.#stored.delete(annotation.value)
+             for (const view of views) view.deleteAnnotation(annotation)
+             return this.#saveAnnotations()
+         } catch (e) {
+@@ -75,7 +79,11 @@
+         }
+     }
+     #saveAnnotations() {
+-        this.storage.set('annotations', this.annotations.export())
++        // do not lose those that could not be added, or are not added yet
++        const annotations = this.annotations.export()
++        const missing = Array.from(this.#stored.values())
++            .filter(({ value }) => !this.annotations.get(value))
++        this.storage.set('annotations', annotations.concat(missing))
+     }
+     #saveBookmarks() {
+         this.storage.set('bookmarks', this.bookmarks.export())
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -30,7 +30,7 @@
+ }
+ 
+ export class FixedLayout extends HTMLElement {
+-    static observedAttributes = ['zoom']
++    static observedAttributes = ['zoom', 'scale-factor']
+     #root = this.attachShadow({ mode: 'closed' })
+     #observer = new ResizeObserver(() => this.#render())
+     #spreads
+@@ -43,6 +43,10 @@
+     #center
+     #side
+     #zoom
++    // the zoom of the web view, for frames that scale themselves
++    #scaleFactor = 1
++    // changes when another page is asked for, while one is still loading
++    #turn = 0
+     constructor() {
+         super()
+ 
+@@ -58,6 +62,9 @@
+         }`)
+ 
+         this.#observer.observe(this)
++        this.addEventListener('scroll', () => {
++            for (const frame of this.#frames) frame.onMove?.()
++        }, { passive: true })
+     }
+     attributeChangedCallback(name, _, value) {
+         switch (name) {
+@@ -66,12 +73,17 @@
+                     ? parseFloat(value) : value
+                 this.#render()
+                 break
++            case 'scale-factor':
++                this.#scaleFactor = parseFloat(value) || 1
++                this.#render()
++                break
+         }
+     }
+     async #createFrame({ index, src: srcOption }) {
+         const srcOptionIsString = typeof srcOption === 'string'
+         const src = srcOptionIsString ? srcOption : srcOption?.src
+         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
++        const onMove = srcOptionIsString ? null : srcOption?.onMove
+         const element = document.createElement('div')
+         const iframe = document.createElement('iframe')
+         element.append(iframe)
+@@ -91,19 +103,20 @@
+             iframe.addEventListener('load', () => {
+                 const doc = iframe.contentDocument
+                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
++                if (onZoom) this.#handleSwipes(doc)
+                 const { width, height } = getViewport(doc, this.defaultViewport)
+                 resolve({
+-                    element, iframe,
++                    element, iframe, index,
+                     width: parseFloat(width),
+                     height: parseFloat(height),
+-                    onZoom,
++                    onZoom, onMove,
+                 })
+             }, { once: true })
+             iframe.src = src
+         })
+     }
+     #render(side = this.#side) {
+-        if (!side) return
++        if (!side || !this.#center && !(this.#left && this.#right)) return
+         const left = this.#left ?? {}
+         const right = this.#center ?? this.#right
+         const target = side === 'left' ? left : right
+@@ -114,7 +127,7 @@
+         const blankWidth = left.width ?? right.width
+         const blankHeight = left.height ?? right.height
+ 
+-        const scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
++        const fitScale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
+             ? this.#zoom
+             : this.#zoom === 'fit-width' ? (portrait || this.#center
+                 ? width / (target.width ?? blankWidth)
+@@ -129,6 +142,14 @@
+                         left.height ?? blankHeight,
+                         right.height ?? blankHeight)))
+ 
++        const selfScaling = left.onZoom || right.onZoom
++        const scale = selfScaling ? fitScale * this.#scaleFactor : fitScale
++        // when centered, the left side of a page wider than the view is out of reach
++        if (selfScaling) this.style.justifyContent =
++            scale * (portrait || this.#center ? target.width ?? blankWidth
++                : (left.width ?? blankWidth) + (right.width ?? blankWidth)) > width + 1
++                ? 'flex-start' : ''
++
+         const transform = frame => {
+             let { element, iframe, width, height, blank, onZoom } = frame
+             if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
+@@ -147,7 +168,9 @@
+                 display: 'block',
+                 flexShrink: '0',
+                 marginBlock: 'auto',
++                position: onZoom ? 'relative' : '',
+             })
++            frame.overlayer?.redraw()
+             if (portrait && frame !== target) {
+                 element.style.display = 'none'
+             }
+@@ -159,28 +182,77 @@
+             transform(right)
+         }
+     }
++    // only for frames that scale themselves: a transformed frame has other coordinates
++    #createOverlayer(frame) {
++        if (!frame.onZoom) return
++        const { index, element, iframe } = frame
++        this.dispatchEvent(new CustomEvent('create-overlayer', { detail: {
++            doc: iframe.contentDocument, index,
++            attach: overlayer => {
++                frame.overlayer = overlayer
++                element.append(overlayer.element)
++            },
++        } }))
++    }
++    #handleSwipes(doc) {
++        let start
++        doc.addEventListener('touchstart', e => {
++            const { screenX: x, screenY: y } = e.changedTouches[0]
++            start = e.touches.length === 1 ? { x, y, time: e.timeStamp } : null
++        }, { passive: true })
++        doc.addEventListener('touchend', e => {
++            if (!start || e.touches.length) return
++            const { screenX, screenY } = e.changedTouches[0]
++            const dx = screenX - start.x, dy = screenY - start.y
++            const isSwipe = Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(dy)
++                && e.timeStamp - start.time < 500
++            start = null
++            // a page that is larger than the view is moved instead
++            if (!isSwipe || globalThis.visualViewport.scale > 1.01
++            || this.scrollWidth > this.clientWidth + 1
++            || doc.getSelection()?.isCollapsed === false) return
++            if (dx > 0 === this.rtl) this.next()
++            else this.prev()
++        })
++    }
+     async #showSpread({ left, right, center, side }) {
++        const turn = this.#turn
+         this.#root.replaceChildren()
+         this.#left = null
+         this.#right = null
+         this.#center = null
+         if (center) {
+-            this.#center = await this.#createFrame(center)
++            const frame = await this.#createFrame(center)
++            if (this.#turn !== turn) return
++            this.#center = frame
+             this.#side = 'center'
+             this.#render()
++            this.#createOverlayer(frame)
+         } else {
+-            this.#left = await this.#createFrame(left)
+-            this.#right = await this.#createFrame(right)
++            const leftFrame = await this.#createFrame(left)
++            if (this.#turn !== turn) return
++            const rightFrame = await this.#createFrame(right)
++            if (this.#turn !== turn) return
++            this.#left = leftFrame
++            this.#right = rightFrame
+             this.#side = this.#left.blank ? 'right'
+                 : this.#right.blank ? 'left' : side
+             this.#render()
++            this.#createOverlayer(leftFrame)
++            this.#createOverlayer(rightFrame)
+         }
+     }
++    #onShow(frame) {
++        // there were no rectangles while it was hidden
++        frame.overlayer?.redraw()
++        frame.onMove?.()
++    }
+     #goLeft() {
+         if (this.#center || this.#left?.blank) return
+         if (this.#portrait && this.#left?.element?.style?.display === 'none') {
+             this.#right.element.style.display = 'none'
+             this.#left.element.style.display = 'block'
++            this.#onShow(this.#left)
+             this.#side = 'left'
+             return true
+         }
+@@ -190,6 +262,7 @@
+         if (this.#portrait && this.#right?.element?.style?.display === 'none') {
+             this.#left.element.style.display = 'none'
+             this.#right.element.style.display = 'block'
++            this.#onShow(this.#right)
+             this.#side = 'right'
+             return true
+         }
+@@ -265,16 +338,19 @@
+             return
+         }
+         this.#index = index
++        const turn = ++this.#turn
+         const spread = this.#spreads[index]
+         if (spread.center) {
+             const index = this.book.sections.indexOf(spread.center)
+             const src = await spread.center?.load?.()
++            if (this.#turn !== turn) return
+             await this.#showSpread({ center: { index, src } })
+         } else {
+             const indexL = this.book.sections.indexOf(spread.left)
+             const indexR = this.book.sections.indexOf(spread.right)
+             const srcL = await spread.left?.load?.()
+             const srcR = await spread.right?.load?.()
++            if (this.#turn !== turn) return
+             const left = { index: indexL, src: srcL }
+             const right = { index: indexR, src: srcR }
+             await this.#showSpread({ left, right, side })
+@@ -292,6 +368,30 @@
+         if (!section) return
+         const { index, side } = this.getSpreadOf(section)
+         await this.goToSpread(index, side)
++        if (typeof resolved.anchor === 'function')
++            this.#scrollToAnchor(resolved.index, resolved.anchor)
++    }
++    #scrollToAnchor(index, anchor) {
++        const frame = this.#frames.find(frame => frame.index === index)
++        if (!frame?.onZoom) return
++        try {
++            const target = anchor(frame.iframe.contentDocument)?.getBoundingClientRect?.()
++            if (!target?.width) return
++            const page = frame.iframe.getBoundingClientRect()
++            const view = this.getBoundingClientRect()
++            // not scrollBy(): WebKitGTK divides that distance by the zoom level on the
++            // screen, but not in scrollLeft and scrollTop
++            this.scrollTo(
++                this.scrollLeft + page.left + target.left + target.width / 2
++                    - view.left - view.width / 2,
++                this.scrollTop + page.top + target.top + target.height / 2
++                    - view.top - view.height / 2)
++        } catch (e) {
++            console.warn(e)
++        }
++    }
++    get #frames() {
++        return [this.#center, this.#left, this.#right].filter(frame => frame?.iframe)
+     }
+     async next() {
+         const s = this.rtl ? this.#goLeft() : this.#goRight()
+@@ -304,10 +404,14 @@
+         else return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
+     }
+     getContents() {
+-        return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
+-            doc: frame.contentDocument,
+-            // TODO: index, overlayer
+-        }))
++        return Array.from(this.#root.querySelectorAll('iframe'), iframe => {
++            const frame = this.#frames.find(frame => frame.iframe === iframe)
++            return {
++                doc: iframe.contentDocument,
++                // TODO: index, overlayer for the other frames
++                ...frame?.onZoom ? { index: frame.index, overlayer: frame.overlayer } : {},
++            }
++        })
+     }
+     destroy() {
+         this.#observer.unobserve(this)
+--- a/src/foliate-js/search.js
++++ b/src/foliate-js/search.js
+@@ -6,10 +6,10 @@
+ const makeExcerpt = (strs, { startIndex, startOffset, endIndex, endOffset }) => {
+     const start = strs[startIndex]
+     const end = strs[endIndex]
+-    const match = start === end
++    const match = startIndex === endIndex
+         ? start.slice(startOffset, endOffset)
+         : start.slice(startOffset)
+-            + strs.slice(start + 1, end).join('')
++            + strs.slice(startIndex + 1, endIndex).join('')
+             + end.slice(0, endOffset)
+     const trimmedStart = normalizeWhitespace(start.slice(0, startOffset)).trimStart()
+     const trimmedEnd = normalizeWhitespace(end.slice(endOffset)).trimEnd()
+--- a/src/foliate-js/view.js
++++ b/src/foliate-js/view.js
+@@ -386,9 +386,19 @@
+             const { overlayer, doc } = obj
+             overlayer.remove(value)
+             if (!remove) {
+-                const range = doc ? anchor(doc) : anchor
+-                const draw = (func, opts) => overlayer.add(value, range, func, opts)
+-                this.#emit('draw-annotation', { draw, annotation, doc, range })
++                // An annotation that cannot be drawn is kept. The text of a PDF was split
++                // in another way by PDF.js, so its location can be invalid or wrong here.
++                try {
++                    const range = doc ? anchor(doc) : anchor
++                    const normalize = str => str?.replace(/\s+/g, '')
++                    if (this.isFixedLayout && annotation.text
++                    && normalize(annotation.text) !== normalize(range.toString()))
++                        throw new Error('The text at the location is another one')
++                    const draw = (func, opts) => overlayer.add(value, range, func, opts)
++                    this.#emit('draw-annotation', { draw, annotation, doc, range })
++                } catch (e) {
++                    console.warn(e)
++                }
+             }
+         }
+         const label = this.#tocProgress.getProgress(index)?.label ?? ''
+--- a/src/gresource.xml
++++ b/src/gresource.xml
+@@ -10,6 +10,7 @@
+     <file>image-viewer.js</file>
+     <file>library.js</file>
+     <file>navbar.js</file>
++    <file>poppler.js</file>
+     <file>search.js</file>
+     <file>selection-tools.js</file>
+     <file>speech.js</file>
+--- a/src/main.js
++++ b/src/main.js
+@@ -1,4 +1,6 @@
+-#!@GJS@ -m
++#!/usr/bin/env -S MALLOC_MMAP_THRESHOLD_=131072 @GJS@ -m
++// The threshold keeps large buffers out of the heap. glibc raises it by itself, and then
++// the heap grows by some 200 MiB of holes while the pages of a PDF file are turned.
+ // eslint-disable-next-line no-useless-escape
+ const MESON = '\@GJS@' !== '@GJS@' // the latter would be replace by Meson
+ 
+@@ -25,6 +27,8 @@
+ bindtextdomain(pkg.name, GLib.build_filenamev([MESON ? '@datadir@' : '/usr/share', 'locale']))
+ textdomain(pkg.name)
+ 
++pkg.pdfhelper = GLib.build_filenamev(['@datadir@', pkg.name, 'pdf-helper.py'])
++
+ pkg.localeName = _('Foliate')
+ GLib.set_application_name(pkg.localeName)
+ 
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -18,3 +18,7 @@
+     install: true,
+     install_dir: pkgdatadir,
+ )
++
++install_data('pdf-helper.py',
++    install_dir: pkgdatadir,
++)
+--- a/src/navbar.js
++++ b/src/navbar.js
+@@ -105,6 +105,8 @@
+     }
+     loadSectionFractions(fractions) {
+         this.clear_marks()
++        // every page of a PDF is a section; so many marks are slow, and of no use
++        if (fractions.length > 200) return
+         for (const fraction of fractions.slice(1, -1))
+             this.add_mark(fraction, Gtk.PositionType.TOP, null)
+     }
+--- a/src/reader/reader.js
++++ b/src/reader/reader.js
+@@ -482,6 +482,10 @@
+     print() {
+         this.printRange(this.view.renderer.getContents()[0]?.doc)
+     }
++    setZoom(zoom) {
++        if (this.view?.isFixedLayout)
++            this.view.renderer.setAttribute('scale-factor', zoom)
++    }
+     async getCover() {
+         try {
+             const blob = await this.book.getCover?.()
+--- a/src/webview.js
++++ b/src/webview.js
+@@ -2,6 +2,7 @@
+ import GLib from 'gi://GLib'
+ import Gio from 'gi://Gio'
+ import WebKit from 'gi://WebKit'
++import { PDFServer } from './poppler.js'
+ 
+ const registerScheme = (name, callback) =>
+     WebKit.WebContext.get_default().register_uri_scheme(name, req => {
+@@ -18,6 +19,10 @@
+     const path = pkg.MESON
+         ? req.get_path().replace(/(?<=\/icons)\/hicolor(?=\/scalable\/)/, '')
+         : req.get_path()
++    if (name === 'foliate' && path.startsWith('/pdf/')) {
++        req.get_web_view().pdf.respond(req)
++        return
++    }
+     if (dirs.every(dir => !path.startsWith(dir))) throw new Error()
+     const mime = path.endsWith('.js') || path.endsWith('.mjs') ? 'application/javascript'
+         : path.endsWith('.svg') ? 'image/svg+xml' : 'text/html'
+@@ -68,6 +73,7 @@
+     #promises = new PromiseStore()
+     #handlerName = pkg.name + '.' + makeToken()
+     #handler = makeHandlerStr(this.#handlerName)
++    pdf = new PDFServer()
+     constructor(params) {
+         super(params)
+         this.registerHandler(this.#handlerName, ({ token, ok, payload }) =>
