@@ -5,7 +5,7 @@
 # unchanged is fetched from there.
 
 pkgname=device-samsung-gta8
-pkgver=10
+pkgver=9
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -58,7 +58,6 @@ source=(
   gta8-oomd-user.conf
   gta8-pacman-init.service
   gta8-pulseaudio.pa
-  gta8-serial-getty.conf
   gta8-usb-network.service
   gta8-zram.conf
   linux-samsung-gta8.preset
@@ -89,11 +88,10 @@ sha256sums=(
   3c71ca21f3540388c4b1b76dcc43d9592380855166ae035b5f6283fd34079561
   2d9e3777e0184ac4e2c08e8e968f917223cf086cd914c132061b9f9b04ee231e
   14a0f4caec0420f14428a11b6438302afe29d31d36e389ac1e113ecf176cf93f
-  17a082b0c266769cc5cb2c261bdcbeb6424636bd079daf0912ce7e6e45c0cb32
-  22d7aeebf7c2a2b3197071673e378dfc9baffe922e69916af1c88e4a1cb38636
+  2324fe184d70469137935ec352b6f79e7cab30c55e53eb417ddc81238fcff44f
   44b9e85b5c645d1f8a86f67cdf6267f4a03d2d79b3dae4e42ce4c51cbf899e60
   d18bb84803274c4b8770b215d069453bc71692a13d2d5be917a05b788aa89f5b
-  bf065e2af193df93dcbc9f0a87a8e2bfcde74cb66d86fc6482369f47e857fc21
+  46d8924d4d337c0733e53ceed5bd956c2e5f54e599dcb245132160cc6ee6a4e0
 )
 
 build() {
@@ -110,11 +108,9 @@ package() {
   install -Dm644 gta8-mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/samsung-gta8.conf"
   install -Dm644 -t "$pkgdir/etc/mkinitcpio.d" linux-samsung-gta8.preset
 
-  # Network and serial console over USB
+  # Network over USB
   install -Dm755 -t "$pkgdir/usr/lib/samsung-gta8" usb-network
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" gta8-usb-network.service
-  install -Dm644 gta8-serial-getty.conf \
-    "$pkgdir/usr/lib/systemd/system/serial-getty@ttyGS0.service.d/samsung-gta8.conf"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/network" 80-gta8-usb0.network
   install -Dm644 -t "$pkgdir/etc/ssh/sshd_config.d" 10-gta8-sshd.conf
 

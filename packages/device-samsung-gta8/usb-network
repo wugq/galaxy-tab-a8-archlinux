@@ -1,6 +1,5 @@
 #!/bin/sh
-# USB gadget with a network function (NCM), usb0 on the tablet, and a serial port (ACM),
-# ttyGS0 on the tablet and ttyACM on the host.
+# USB gadget with one network function (NCM), usb0 on the tablet.
 set -eu
 
 gadget=/sys/kernel/config/usb_gadget/gta8
@@ -23,7 +22,7 @@ if [ ! -d "$gadget" ]; then
   id=$(sha256sum /etc/machine-id | sed 's/^\(..\)\(..\)\(..\)\(..\).*/\1:\2:\3:\4/')
 
   mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409" \
-    "$gadget/functions/ncm.usb0" "$gadget/functions/acm.usb0"
+    "$gadget/functions/ncm.usb0"
   cd "$gadget"
   # Same IDs as Nura. systemd's hwdb has the Linux gadget ID 1d6b:0103 as a server
   # management port, so NetworkManager on the host would not use DHCP.
@@ -31,12 +30,11 @@ if [ ! -d "$gadget" ]; then
   echo 0xd001 >idProduct
   echo Samsung >strings/0x409/manufacturer
   echo "Galaxy Tab A8" >strings/0x409/product
-  echo "NCM and ACM" >configs/c.1/strings/0x409/configuration
+  echo NCM >configs/c.1/strings/0x409/configuration
   echo 500 >configs/c.1/MaxPower
   echo "02:00:$id" >functions/ncm.usb0/dev_addr
   echo "02:01:$id" >functions/ncm.usb0/host_addr
   ln -s functions/ncm.usb0 configs/c.1/
-  ln -s functions/acm.usb0 configs/c.1/
 fi
 
 echo "${udc##*/}" >"$gadget/UDC"

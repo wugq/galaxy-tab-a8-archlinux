@@ -1,7 +1,7 @@
 [Unit]
-Description=USB network and serial gadget
+Description=USB network gadget
 After=sys-kernel-config.mount
-Wants=sys-kernel-config.mount serial-getty@ttyGS0.service
+Wants=sys-kernel-config.mount
 ConditionPathExistsGlob=/sys/class/udc/*
 
 [Service]
