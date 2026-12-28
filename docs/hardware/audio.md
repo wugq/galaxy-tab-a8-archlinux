@@ -12,11 +12,17 @@ The amplifiers load `aw882xx_pid_2013_acf.bin`.
 
 ## State
 
-With kernel 7.3.10, the speakers play, but the kernel crashes when a stopped stream starts again.
-Kernel patches 0024 and 0025 fix two causes.
-The fix is not tested on the tablet.
+The speakers and the microphones work with PulseAudio.
+Headphones are not tested.
+
+The period interrupt of the audio DMA controller does not arrive.
+PulseAudio uses timers and is not affected.
+Programs that use ALSA directly and wait for the interrupt stop with an input/output error.
 
 ## Findings
+
+Kernel 7.3.10 crashed when a stopped stream started again.
+Two patches fix this:
 
 - `sprd_dma_terminate_all()` frees the running descriptor while its cyclic callback can still be pending.
   The callback then reads freed memory.
@@ -25,10 +31,17 @@ The fix is not tested on the tablet.
   ALSA can start a stream again without `hw_params()`, for example after an underrun.
   The START trigger then submits the freed descriptor.
   Patch 0025 creates the descriptor in `prepare()`.
-- PipeWire stops and starts streams often and triggers the crash.
-  The image uses PulseAudio for audio, as the Nura image of librehat does.
+
+With the patches, 200 restarts of playback and 50 restarts of recording pass on kernel 7.3.11.
+
+The image uses PulseAudio for audio, as the Nura image of librehat does.
+
+About the missing interrupt:
+
+- The counter of `sprd_dma` in `/proc/interrupts` stays at 0 during playback, while the DMA position advances at the correct rate.
+- The interrupt number 180 is the same as in the stock device tree.
 
 ## Next Steps
 
-1. Play audio on kernel 7.3.11, and stop and start the stream repeatedly.
-2. Test the headphones, the switch between speakers and headphones, and the microphones.
+1. Compare the raw and the masked interrupt status of the DMA controller during playback.
+2. Test the headphones and the switch between speakers and headphones.

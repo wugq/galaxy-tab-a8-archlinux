@@ -10,7 +10,6 @@ The states are:
 | --- | --- |
 | Works | Used on a tablet running Arch Linux |
 | Untested | Support is present, the function is not tested |
-| Broken | A driver is present, using the hardware fails |
 | Unsupported | No working driver |
 
 Samsung uses parts from several vendors in this model.
@@ -54,8 +53,9 @@ Some names link to a page with details.
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
-| [Speakers](hardware/audio.md) | 4 Awinic AW88266 | `aw88261` | Broken |
-| [Headphones, microphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Untested |
+| [Speakers](hardware/audio.md) | 4 Awinic AW88266 | `aw88261` | Works |
+| [Microphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Works |
+| [Headphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Untested |
 | Video decoder | | | Unsupported |
 | [Front and rear camera](hardware/camera.md) | | | Unsupported |
 
