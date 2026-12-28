@@ -23,14 +23,16 @@ Linux has no part in this connection and does not configure its pins.
 GPS works with the packages of this repository.
 Applications get the position from the location service GeoClue, which starts the receiver on demand.
 
-Results with the tablet at a window and without data about the satellites from the network:
+Results without data about the satellites from the network, with the tablet at a window unless noted:
 
 | Item | Result |
 | --- | --- |
 | Time to the first position after a start of the tablet | 6 to 7 minutes, 377 and 434 seconds |
 | Time to the first position after a new start of PMSYS, tablet upright, one test | 50 seconds |
 | Time to a position after a stop and a new start | 40 seconds, with the test modules before the packages |
-| Satellites | 5 at the first position, GPS and BeiDou |
+| Time to a position after a stop of 10 seconds to 15 minutes, tablet not placed for reception, 8 tests | 35 to 312 seconds, median 194 seconds |
+| Position during 1 hour at the same place, tablet not moved | Without a gap after the first position, 95% within 9 meters of the mean |
+| Satellites | 5 at the first position, later up to 9 of GPS and 6 of BeiDou |
 | Signal | 16 to 31 dB-Hz |
 | Open of `/dev/gnss0` | 0.6 seconds, 2.7 seconds when Wi-Fi and Bluetooth are off since the start |
 | First NMEA sentence | 2 to 4 seconds after the start of the open |
