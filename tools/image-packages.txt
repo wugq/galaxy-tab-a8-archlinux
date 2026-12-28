@@ -24,6 +24,7 @@ xdg-desktop-portal-kde
 xdg-user-dirs
 noto-fonts
 
-# Applications: the file manager and the terminal, the settings are above
+# Applications: the file manager, the clock, and the terminal, the settings are above
 dolphin
+kclock
 qmlkonsole

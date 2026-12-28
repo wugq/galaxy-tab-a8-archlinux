@@ -14,7 +14,7 @@ Read this chapter to learn:
 
 - A computer with Arch Linux, x86-64 or aarch64, and 30 GB of free space.
 - A normal user account with a range in `/etc/subuid` and `/etc/subgid`.
-- The Samsung firmware package of the tablet.
+- The Samsung firmware package (stock ROM) of the SM-X200, a ZIP file of about 5 GB.
 
 Install the tools:
 
@@ -26,11 +26,15 @@ No other step needs root.
 
 ## 1.3. Building the Images
 
-1. Extract the firmware from the `AP` file of the Samsung firmware package:
+1. Unpack the `AP` file from the Samsung firmware package, and extract the firmware from it:
 
    ```
-   % tools/extract-firmware.sh AP_X200.tar.md5
+   % bsdtar -xf SM-X200.zip 'AP_*'
+   % tools/extract-firmware.sh AP_*.tar.md5
    ```
+
+   The `AP` file contains the system of the ROM.
+   A `.tar.md5` file is a tar archive with its checksum at the end.
 
 2. Select the device tree for the motion sensor of the tablet in `local.conf`:
 

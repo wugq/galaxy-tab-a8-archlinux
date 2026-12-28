@@ -7,6 +7,7 @@ The power key and the cover switch wake the tablet.
 ## State
 
 Suspend and wake-up work with the power key, the cover, and the idle timer.
+An alarm of the Clock application wakes the tablet.
 The power use during suspend is not measured.
 
 ## Findings

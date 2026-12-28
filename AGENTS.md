@@ -8,7 +8,7 @@ They apply to every change, by people and AI agents alike.
    can be used unchanged are fetched at a fixed version, not copied.
 2. **The scope is the install image**: the hardware support and a basic KDE tablet.
    A basic tablet has the Plasma Mobile desktop with Wi-Fi, Bluetooth, sound, and power
-   management, and three applications: settings, terminal, and file manager.
+   management, and four applications: settings, terminal, file manager, and clock.
    The image is in English.
 3. **Everything else is up to the user**: browsers, other applications, languages,
    fonts, input methods, compilers, and personal settings. The user knows how to install
