@@ -6,10 +6,13 @@ They apply to every change, by people and AI agents alike.
    way Nura does them. The kernel is the stable one from kernel.org, with the hardware
    support as patches. Give a reason for anything done differently. Upstream files that
    can be used unchanged are fetched at a fixed version, not copied.
-2. **The scope is the install image**: hardware support and the Linux and KDE settings
-   the tablet needs.
-3. **No applications or personal preferences.** What a user can install or set
-   afterwards is not in the image and not in these documents.
+2. **The scope is the install image**: the hardware support and a basic KDE tablet.
+   A basic tablet has the Plasma Mobile desktop with Wi-Fi, Bluetooth, sound, and power
+   management, and three applications: settings, terminal, and file manager.
+   The image is in English.
+3. **Everything else is up to the user**: browsers, other applications, languages,
+   fonts, input methods, compilers, and personal settings. The user knows how to install
+   packages on Arch Linux.
 4. **Hardware status is our own result.** "Works" means tested on our tablet running
    Arch Linux. That it works on Nura does not count; write "not tested".
 5. **Credits are in the README**: links to Linux, Arch, KDE, Nura and librehat, and

@@ -111,7 +111,7 @@ Update Arch Linux with pacman(8):
 # pacman -Syu
 ```
 
-The image contains only English and the languages selected during the build, and no manual pages.
+The image contains only English and no manual pages.
 `NoExtract` in `/etc/pacman.conf` lists the files that pacman(8) skips.
 After a change of the list, reinstall the packages that contain the files.
 

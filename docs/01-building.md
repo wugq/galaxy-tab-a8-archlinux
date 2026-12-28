@@ -62,7 +62,6 @@ Settings are optional and in `local.conf`:
 | Variable | Meaning |
 | --- | --- |
 | `GTA8_DTB` | Device tree, see [Building the Images](#13-building-the-images) |
-| `GTA8_LANGUAGES` | Translations to keep besides English, for example `"de fr"` |
 | `GTA8_MIRROR` | Arch Linux ARM mirror |
 | `QEMU_AARCH64` | Path of a static qemu-aarch64 |
 

@@ -4,7 +4,7 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=1
+pkgver=2
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -22,7 +22,7 @@ source=(
   "$_url/main/postmarketos-ui-plasma-mobile/kscreenlockerrc"
   "$_url/device/testing/device-samsung-gta8/kwinoutputconfig.json"
   "$_url/device/testing/device-samsung-gta8/powerdevilrc"
-  "$_url/device/testing/device-samsung-gta8/org.kde.plasma.mobile.homescreen.folio.js"
+  org.kde.plasma.mobile.homescreen.folio.js
   80-device-samsung-gta8-plasma-mobile.preset
   gta8-qt-mobile.conf
   gta8-taskswitcher.hook
@@ -32,7 +32,7 @@ sha256sums=(
   feb44a8183d43385104eaa7307fbbc6c2b84be05571b711c5e6fc80bde6210c8
   c82e94dee0fbca4811e1e15ecdd204f0464aac94ad3c64cedc39def47c4adfc4
   07bd419093b434951d5a2d8121998d63e1724370b73a46a77c47d5a1902f735f
-  951ae794701dff82c75ce683d899a97dbb3352bb385d910b88446e775b44dcf2
+  e1ea9aa9b2d1b1d62a06cacea68ccf31f20251e6095ac8b9203185e325925acd
   a0c4750f8f6d1982a5ca6cf92cdbd132d35a989bcbb6ae2c7045da62577c84ef
   c7d42a1f142792f45fa8999cf1c24753c6bc04e3d102cc147b3525bb4d19126c
   b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b

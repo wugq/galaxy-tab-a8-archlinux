@@ -5,7 +5,6 @@ base
 archlinuxarm-keyring
 sudo
 nano
-htop
 
 device-samsung-gta8
 device-samsung-gta8-plasma-mobile
@@ -25,8 +24,6 @@ xdg-desktop-portal-kde
 xdg-user-dirs
 noto-fonts
 
-# Applications (the choice of Nura's Plasma Mobile)
-angelfish
+# Applications: the file manager and the terminal, the settings are above
 dolphin
-kclock
 qmlkonsole
