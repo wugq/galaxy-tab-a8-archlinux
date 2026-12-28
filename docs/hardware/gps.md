@@ -28,6 +28,7 @@ Results with the tablet at a window and without data about the satellites from t
 | Item | Result |
 | --- | --- |
 | Time to the first position after a start of the tablet | 6 to 7 minutes, 377 and 434 seconds |
+| Time to the first position after a new start of PMSYS, tablet upright, one test | 50 seconds |
 | Time to a position after a stop and a new start | 40 seconds, with the test modules before the packages |
 | Satellites | 5 at the first position, GPS and BeiDou |
 | Signal | 16 to 31 dB-Hz |
@@ -287,5 +288,7 @@ The driver stops the receiver before a suspend and starts it again afterwards wh
 
 ## Next Steps
 
-1. Send the orbits of the satellites (ephemerides) to PMSYS before the start, so that the first position takes less time.
+1. Send the time, an approximate position, and the orbits of the satellites (ephemerides) to PMSYS after the start.
+   A test driver did this. One test without other delays gave the first position after 14 seconds.
+   More tests must show how much time this saves.
 2. Measure the time to the first position under an open sky.
