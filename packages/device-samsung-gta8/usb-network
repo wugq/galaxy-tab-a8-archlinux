@@ -38,3 +38,9 @@ if [ ! -d "$gadget" ]; then
 fi
 
 echo "${udc##*/}" >"$gadget/UDC"
+
+# With the cable plugged in at boot, the host sees the port before there is a gadget
+# and gives up on it. Connect again, so that it sees a new device.
+echo disconnect >"$udc/soft_connect"
+sleep 1
+echo connect >"$udc/soft_connect"

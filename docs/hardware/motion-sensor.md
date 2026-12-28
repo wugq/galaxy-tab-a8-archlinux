@@ -14,8 +14,7 @@ The tested tablet has the BMI220.
 
 ## State
 
-The accelerometer and the gyroscope of the BMI220 give readings.
-Automatic rotation is not tested on Arch Linux.
+The BMI220 works, and the screen rotates with the tablet.
 
 ## Findings
 
@@ -27,7 +26,10 @@ Automatic rotation is not tested on Arch Linux.
   The driver resets the sensor before loading it.
 - The mounting matrix comes from the device tree, so that the desktop knows the orientation of the sensor.
 
+- By default, KWin rotates the screen only in tablet mode.
+  It does not enter tablet mode, because the touchscreen driver also registers as a mouse.
+  The image sets automatic rotation to "Always".
+
 ## Next Steps
 
-1. Test automatic rotation in all four orientations.
-2. Test the sensor after suspend.
+1. Test the sensor after suspend.

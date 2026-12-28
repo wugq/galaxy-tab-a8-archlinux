@@ -37,7 +37,7 @@ Some names link to a page with details.
 | Display and backlight | 1200x1920 | `ums512-dpu` | Works |
 | GPU | Mali-G52 | `panfrost` | Works |
 | Touchscreen | Novatek NT36523B | `NVT-ts` | Works |
-| Power and volume keys | | `gpio-keys` | Untested |
+| Power and volume keys | | `gpio-keys` | Works |
 | Cover switch | Hall sensor | `gpio-keys` | Untested |
 | Vibration | SC2730 | `sc27xx-vibrator` | Untested |
 
@@ -63,7 +63,7 @@ Some names link to a page with details.
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
-| [Motion](hardware/motion-sensor.md) | Bosch BMI220 | `bmi270_i2c` | Untested |
+| [Motion](hardware/motion-sensor.md) | Bosch BMI220 | `bmi270_i2c` | Works |
 | Light | LTR-308 | `ltrf216a` | Untested |
 | Light and proximity | STK3311 | `stk3310` | Untested |
 | Magnetic field | QMC6308 | `qmc6308` | Untested |

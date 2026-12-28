@@ -4,7 +4,7 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=2
+pkgver=3
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -37,6 +37,13 @@ sha256sums=(
   c7d42a1f142792f45fa8999cf1c24753c6bc04e3d102cc147b3525bb4d19126c
   b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b
 )
+
+prepare() {
+  # KWin takes the touchscreen for a mouse and does not enter tablet mode, but the
+  # default is to rotate only in tablet mode.
+  sed -i 's/^\( *\)"connectorName"/\1"autoRotation": "Always",\n&/' kwinoutputconfig.json
+  grep -q autoRotation kwinoutputconfig.json
+}
 
 package() {
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" plasma-mobile.service
