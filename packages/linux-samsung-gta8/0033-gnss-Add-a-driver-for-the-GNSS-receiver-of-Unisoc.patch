@@ -10,8 +10,8 @@ before the system is suspended and start it again afterwards.
 ---
  drivers/gnss/Kconfig  |  13 ++
  drivers/gnss/Makefile |   4 +
- drivers/gnss/sprd.c   | 423 ++++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 440 insertions(+)
+ drivers/gnss/sprd.c   | 440 ++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 457 insertions(+)
  create mode 100644 drivers/gnss/sprd.c
 
 diff --git a/drivers/gnss/Kconfig b/drivers/gnss/Kconfig
@@ -55,10 +55,10 @@ index bb2cbad..20b4673 100644
  
 diff --git a/drivers/gnss/sprd.c b/drivers/gnss/sprd.c
 new file mode 100644
-index 0000000..2f9cc5c
+index 0000000..b452692
 --- /dev/null
 +++ b/drivers/gnss/sprd.c
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,440 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Unisoc GNSS receiver driver
@@ -123,18 +123,21 @@ index 0000000..2f9cc5c
 +#define SPRD_GNSS_POWER_RETRIES	5
 +#define SPRD_GNSS_POWER_MS	200
 +#define SPRD_GNSS_STOP_MS	300
++#define SPRD_GNSS_START_TIMEOUT	msecs_to_jiffies(4000)
 +
 +struct sprd_gnss {
 +	struct rpmsg_device *rpdev;
 +	struct gnss_device *gdev;
 +	struct notifier_block pm_nb;
 +	struct completion power_done;
++	struct completion first_nmea;
 +	u8 power_state;
 +
 +	/* Protects the state of the receiver */
 +	struct mutex lock;
 +	bool open;
 +	bool running;
++	bool started;
 +	bool suspended;
 +
 +	/* Protects the FIFO of gdev, which only an open device can fill */
@@ -216,6 +219,16 @@ index 0000000..2f9cc5c
 +	if (!sg->running)
 +		return;
 +
++	/*
++	 * PMSYS refuses to stop and to sleep while it starts, which takes about
++	 * a second. The next start can then stay without data.
++	 */
++	if (sg->started &&
++	    !wait_for_completion_timeout(&sg->first_nmea,
++					 SPRD_GNSS_START_TIMEOUT))
++		dev_warn(&sg->rpdev->dev, "no data since the start\n");
++	sg->started = false;
++
 +	sprd_gnss_set_receiving(sg, false);
 +	sprd_gnss_send(sg, SPRD_GNSS_STOP, NULL, 0);
 +	msleep(SPRD_GNSS_STOP_MS);
@@ -266,11 +279,13 @@ index 0000000..2f9cc5c
 +		goto stop;
 +
 +	sprd_gnss_set_receiving(sg, true);
++	reinit_completion(&sg->first_nmea);
 +	/* The time helps to find the satellites */
 +	start[0] = cpu_to_le32(ktime_get_real_seconds());
 +	ret = sprd_gnss_send(sg, SPRD_GNSS_START, start, sizeof(start));
 +	if (ret)
 +		goto stop;
++	sg->started = true;
 +	return 0;
 +
 +stop:
@@ -373,6 +388,7 @@ index 0000000..2f9cc5c
 +		complete(&sg->power_done);
 +		break;
 +	case SPRD_GNSS_NMEA:
++		complete_all(&sg->first_nmea);
 +		sprd_gnss_receive_nmea(sg, payload, len);
 +		break;
 +	}
@@ -424,6 +440,7 @@ index 0000000..2f9cc5c
 +	mutex_init(&sg->lock);
 +	spin_lock_init(&sg->rx_lock);
 +	init_completion(&sg->power_done);
++	init_completion(&sg->first_nmea);
 +
 +	sg->gdev = gnss_allocate_device(&rpdev->dev);
 +	if (!sg->gdev)
