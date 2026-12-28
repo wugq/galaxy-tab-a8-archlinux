@@ -39,23 +39,30 @@ setup_qemu() {
 }
 
 fetch() { # file in dl/, sha256, URL
-  [[ -e $top/dl/$1 ]] || curl -fL -o "$top/dl/$1" "$3"
+  if [[ ! -e $top/dl/$1 ]]; then
+    curl -fL -o "$top/dl/$1.part" "$3"
+    mv "$top/dl/$1.part" "$top/dl/$1"
+  fi
   echo "$2  $top/dl/$1" | sha256sum -c --quiet
 }
 
 setup_keyring() {
   local pkg=archlinuxarm-keyring-20240419-2-any.pkg.tar.xz
+  local new=$top/build/gnupg.new
   [[ -d $top/build/gnupg ]] && return
   # The root of trust for all packages, so it is pinned.
   fetch "$pkg" 3cb36869edfe413672a6e932cc55d7f8386e1a9d3b38663cfb3bc6fe0d146e21 \
     "$GTA8_MIRROR/core/$pkg"
   mkdir -p "$top/build/alarm-keyring"
   bsdtar -xf "$top/dl/$pkg" -C "$top/build/alarm-keyring" usr
-  pacman-key --gpgdir "$top/build/gnupg" --init
-  pacman-key --gpgdir "$top/build/gnupg" \
+  rm -rf "$new"
+  mkdir -m 755 "$new"
+  pacman-key --gpgdir "$new" --init
+  pacman-key --gpgdir "$new" \
     --populate-from "$top/build/alarm-keyring/usr/share/pacman/keyrings" \
     --populate archlinuxarm
-  gpgconf --homedir "$top/build/gnupg" --kill all
+  gpgconf --homedir "$new" --kill all
+  mv "$new" "$top/build/gnupg"
 }
 
 mount_root() {
@@ -133,19 +140,26 @@ FSTAB
 
 # The image is for everyone: stop if something of the build host got into it.
 check_private() {
-  if grep -rIlF --exclude-dir={proc,sys,dev,run,tmp} -e "$top" -e "$HOST_HOME/" "$root"/{etc,home,root,usr/lib/modules,var}; then
-    echo "the files above contain paths of the build host" >&2
+  local status=0 keys
+  grep -rlF -e "$top" -e "$HOST_HOME/" "$root"/{boot,etc,home,root,usr/lib/modules,var} ||
+    status=$?
+  # 1: nothing found, 2: files could not be read
+  ((status == 1)) || {
+    echo "the files above contain paths of the build host, or the check failed" >&2
     exit 1
-  fi
-  if [[ -n $(find "$root"/{etc,home,root} -name authorized_keys -o -name 'ssh_host_*' \
-    -o -name private-keys-v1.d) ]]; then
-    echo "the image contains keys" >&2
+  }
+  keys=$(find "$root"/{etc,home,root} -name authorized_keys -o -name 'ssh_host_*' \
+    -o -name private-keys-v1.d)
+  [[ -z $keys ]] || {
+    echo "the image contains keys: $keys" >&2
     exit 1
-  fi
+  }
 }
 
 make_images() {
   mkdir -p "$out"
+  # Without the list, an interrupted build does not look complete
+  rm -f "$out/SHA256SUMS"
   install -m 644 "$root/boot/boot.img" "$out/boot.img"
 
   # LK merges Samsung's overlay for this board from dtbo into our device tree.
