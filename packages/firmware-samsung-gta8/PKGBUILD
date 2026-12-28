@@ -1,0 +1,42 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# The files come from firmware/, see tools/extract-firmware.sh. Same contents as Nura's
+# package of this name.
+
+pkgname=firmware-samsung-gta8
+pkgver=1
+pkgrel=1
+pkgdesc='Wi-Fi, Bluetooth, touchscreen, speaker and IMU firmware for the Samsung Galaxy Tab A8'
+arch=(any)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(LicenseRef-Samsung BSD-3-Clause)
+options=(!strip !debug)
+# Bosch's initialisation image for the BMI220 (BSD-3-Clause)
+source=(accelgyro_bmi220_config_tbin.h)
+sha256sums=(
+  d73c6745d3516f46798417831e5eb7624b02977d31392a59292d70d089a57ae5
+)
+
+build() {
+  python3 - <<'PY'
+import hashlib, re
+text = open("accelgyro_bmi220_config_tbin.h").read()
+data = bytes(int(b, 16) for b in re.findall(r"\b0x[0-9a-fA-F]{2}\b", text))
+assert hashlib.sha256(data).hexdigest() == \
+    "fba203514dce0d91ed12a5dba6564b1d19f4d5ee96856ffcb3c5ff7e310e405a"
+open("bmi220-init-data.fw", "wb").write(data)
+PY
+}
+
+package() {
+  # tools/build-packages.sh sets it
+  local _firmware=${GTA8_FIRMWARE:?is not set}
+  local fw="$pkgdir/usr/lib/firmware"
+  install -Dm644 -t "$fw/uwe5622" "$_firmware"/uwe5622/{wcnmodem.bin,*.ini}
+  # The touchscreen's vendor differs between tablets: Novatek, Himax, FocalTech
+  install -Dm644 -t "$fw" "$_firmware"/touchscreen/*.bin
+  install -Dm644 -t "$fw" "$_firmware"/audio/aw882xx_pid_*_acf.bin
+  install -Dm644 -t "$fw" bmi220-init-data.fw
+  sed '/\*\//q' accelgyro_bmi220_config_tbin.h |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE.Bosch"
+}

@@ -1,0 +1,37 @@
+#!/bin/sh
+# USB gadget with one network function (NCM), usb0 on the tablet.
+set -eu
+
+gadget=/sys/kernel/config/usb_gadget/gta8
+
+if [ "${1:-}" = stop ]; then
+  echo >"$gadget/UDC"
+  exit 0
+fi
+
+for udc in /sys/class/udc/*; do
+  break
+done
+[ -e "$udc" ] || {
+  echo "no USB device controller" >&2; exit 1
+}
+
+if [ ! -d "$gadget" ]; then
+  # Fixed addresses, or the tablet is a new interface for the host each boot.
+  id=$(sha256sum /etc/machine-id | sed 's/^\(..\)\(..\)\(..\)\(..\).*/\1:\2:\3:\4/')
+
+  mkdir -p "$gadget/strings/0x409" "$gadget/configs/c.1/strings/0x409" \
+    "$gadget/functions/ncm.usb0"
+  cd "$gadget"
+  echo 0x1d6b >idVendor  # Linux Foundation
+  echo 0x0103 >idProduct # NCM (Ethernet) gadget
+  echo Samsung >strings/0x409/manufacturer
+  echo "Galaxy Tab A8" >strings/0x409/product
+  echo NCM >configs/c.1/strings/0x409/configuration
+  echo 500 >configs/c.1/MaxPower
+  echo "02:00:$id" >functions/ncm.usb0/dev_addr
+  echo "02:01:$id" >functions/ncm.usb0/host_addr
+  ln -s functions/ncm.usb0 configs/c.1/
+fi
+
+echo "${udc##*/}" >"$gadget/UDC"

@@ -1,0 +1,42 @@
+#!/bin/bash
+# Build /boot/boot.img from the installed kernel, device tree and initramfs.
+# It is not written to the boot partition.
+#
+# What Samsung's bootloader (LK) wants, as found by gta8-sm-x200-linux:
+#  - boot image v2 with these load addresses; its device tree section has to be
+#    an Android DT table of exactly the size the header says;
+#  - an AVB footer for the 64 MiB partition: LK loads as much as that says.
+set -euo pipefail
+
+pkgbase=linux-samsung-gta8
+out=${1:-/boot/boot.img}
+# shellcheck source=packages/device-samsung-gta8/boot.conf
+. /etc/samsung-gta8/boot.conf
+
+for dir in /usr/lib/modules/*/; do
+  [[ -r $dir/pkgbase && $(<"$dir/pkgbase") == "$pkgbase" ]] && modules=$dir
+done
+[[ -n ${modules:-} ]] || {
+  echo "$pkgbase is not installed" >&2; exit 1
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+python3 - "$modules/dtb/$DTB" "$tmp/dtb" <<'PY'
+import struct, sys
+dtb = open(sys.argv[1], "rb").read()
+header = struct.pack(">8I", 0xd7b7ab1e, 64 + len(dtb), 32, 32, 1, 32, 2048, 0)
+entry = struct.pack(">8I", len(dtb), 64, 0, 0, 0, 0, 0, 0)
+open(sys.argv[2], "wb").write(header + entry + dtb)
+PY
+
+mkbootimg --header_version 2 --os_version 12.0.0 --os_patch_level 2099-12 \
+  --kernel "$modules/vmlinuz" --ramdisk "/boot/initramfs-$pkgbase.img" \
+  --dtb "$tmp/dtb" --pagesize 2048 --base 0 --kernel_offset 0x8000 \
+  --ramdisk_offset 0x05400000 --tags_offset 0x100 --dtb_offset 0x01f00000 \
+  --cmdline "$CMDLINE" -o "$tmp/boot.img"
+avbtool add_hash_footer --image "$tmp/boot.img" --partition_name boot \
+  --partition_size $((64 << 20)) --algorithm NONE
+install -m 600 "$tmp/boot.img" "$out"
+echo "==> $out, for the boot partition"

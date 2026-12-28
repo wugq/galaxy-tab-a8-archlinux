@@ -1,0 +1,50 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# Plasma Mobile with Nura's defaults: it starts at boot for the user with
+# UID 1000 and locks the screen, so the PIN on the lock screen is the login.
+
+pkgname=device-samsung-gta8-plasma-mobile
+pkgver=1
+pkgrel=1
+pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
+arch=(any)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(MIT CC0-1.0 GPL-3.0-or-later)
+depends=(device-samsung-gta8 plasma-keyboard plasma-mobile powerdevil rtkit)
+options=(!debug)
+
+_plasma=6.8.4
+_pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
+_url=https://raw.githubusercontent.com/librehat/pmaports/$_pmaports
+source=(
+  # Arch's plasma-mobile is built without it (INSTALL_SYSTEMD_SERVICE)
+  "https://invent.kde.org/plasma/plasma-mobile/-/raw/v$_plasma/plasma-mobile.service"
+  "$_url/main/postmarketos-ui-plasma-mobile/kscreenlockerrc"
+  "$_url/device/testing/device-samsung-gta8/kwinoutputconfig.json"
+  "$_url/device/testing/device-samsung-gta8/powerdevilrc"
+  "$_url/device/testing/device-samsung-gta8/org.kde.plasma.mobile.homescreen.folio.js"
+  80-device-samsung-gta8-plasma-mobile.preset
+  gta8-qt-mobile.conf
+  gta8-taskswitcher.hook
+)
+sha256sums=(
+  d3117e175f4c77ff49837dbd23986cc2bc81e0262104f18361f3ebafa22c9d7c
+  feb44a8183d43385104eaa7307fbbc6c2b84be05571b711c5e6fc80bde6210c8
+  c82e94dee0fbca4811e1e15ecdd204f0464aac94ad3c64cedc39def47c4adfc4
+  07bd419093b434951d5a2d8121998d63e1724370b73a46a77c47d5a1902f735f
+  951ae794701dff82c75ce683d899a97dbb3352bb385d910b88446e775b44dcf2
+  a0c4750f8f6d1982a5ca6cf92cdbd132d35a989bcbb6ae2c7045da62577c84ef
+  c7d42a1f142792f45fa8999cf1c24753c6bc04e3d102cc147b3525bb4d19126c
+  b91697bfd74c3af6ed618fb3b19716c792296853b917a15c8ada1f275f27ee1b
+)
+
+package() {
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" plasma-mobile.service
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" \
+    80-device-samsung-gta8-plasma-mobile.preset
+  install -Dm644 -t "$pkgdir/etc/xdg" kscreenlockerrc kwinoutputconfig.json powerdevilrc
+  install -Dm644 -t "$pkgdir/usr/lib/environment.d" gta8-qt-mobile.conf
+  install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" gta8-taskswitcher.hook
+  install -Dm644 -t "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.mobile/contents/plasmoidsetupscripts" \
+    org.kde.plasma.mobile.homescreen.folio.js
+}

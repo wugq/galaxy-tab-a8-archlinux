@@ -1,0 +1,7 @@
+# mkinitcpio preset for linux-samsung-gta8. The version comes from the directory of the
+# modules: mkinitcpio cannot read it from this kernel, there is a boot stub before it.
+
+ALL_kver=$(grep -lx linux-samsung-gta8 /usr/lib/modules/*/pkgbase | cut -d/ -f5)
+
+PRESETS=('default')
+default_image="/boot/initramfs-linux-samsung-gta8.img"

@@ -1,0 +1,51 @@
+# Rules for this repository
+
+They apply to every change, by people and AI agents alike.
+
+1. **Follow Nura.** Repository layout, packaging, the image and its defaults are done the
+   way Nura does them. The kernel is the stable one from kernel.org, with the hardware
+   support as patches. Give a reason for anything done differently. Upstream files that
+   can be used unchanged are fetched at a fixed version, not copied.
+2. **The scope is the install image**: hardware support and the Linux and KDE settings
+   the tablet needs.
+3. **No applications or personal preferences.** What a user can install or set
+   afterwards is not in the image and not in these documents.
+4. **Hardware status is our own result.** "Works" means tested on our tablet running
+   Arch Linux. That it works on Nura does not count; write "not tested".
+5. **Credits are in the README**: links to Linux, Arch, KDE, Nura and librehat, and
+   the AI agents that took part.
+6. **English only**: documents, comments and commit messages.
+   **Documents follow the FreeBSD style**, see
+   [Writing Style](https://docs.freebsd.org/en/books/fdp-primer/writing-style/):
+   - Be clear, be complete, be concise.
+   - Each chapter starts with a synopsis, sections are numbered.
+   - Instructions are imperative and in numbered steps. The reader is not "you".
+   - No contractions, jokes, or vague words such as "should" and "might".
+   - American spelling, a comma before the last "and" of a list.
+   - Commands show a `#` prompt for root and a `%` prompt for a normal user.
+   - One sentence per line in the source.
+7. **Coding standards.** `tools/lint.sh` has no findings before a commit.
+   - PKGBUILDs follow the
+     [Arch package guidelines](https://wiki.archlinux.org/title/Arch_package_guidelines)
+     and pass `namcap`. Own variables and functions start with `_`.
+   - Shell scripts pass `shellcheck` and `shfmt -i 2`. They use `set -euo pipefail`
+     and two spaces of indentation.
+   - Package names, contents, and version rules follow
+     [Nura](https://docs.nura.eco/pmaports/main/packaging.html): a change of a package
+     increases `pkgrel`, or `pkgver` for the `device-*` packages.
+   - Kernel patches follow the kernel's rules: one change each, clean in `checkpatch.pl`.
+   - Comments explain why, not what.
+   - Everything written in the documents is tested or verified. What readers know
+     anyway is left out.
+   - A document covers its subject evenly. One item does not get a section of its own
+     when the others have one line. Investigations are not part of the documents: the
+     reason for a fix is in the header of its patch.
+8. **Order of work**: the repository and the image, then the basic hardware one part at a
+   time. Cameras and GPS come last.
+9. **Flashing**: only `boot`, `dtbo` and `userdata`. Never `vbmeta` or the partition table.
+   The owner of the tablet flashes it, not an agent.
+10. **No private information** in files, commits, packages or images: private mail
+    addresses, home directories, SSH keys, network names, serial numbers. Samsung's
+    firmware is not committed either. Check before each commit.
+11. **Builds are local.** There is no pipeline on GitHub.
+12. **The default account is Nura's**: `user` with the password `147147`.

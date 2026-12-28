@@ -1,0 +1,13 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/initcpio/*
+Target = usr/lib/firmware/aw882xx*
+Target = usr/bin/gta8-mkbootimg
+
+[Action]
+Description = Building the boot image...
+When = PostTransaction
+Exec = /usr/bin/gta8-mkbootimg

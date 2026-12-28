@@ -1,0 +1,18 @@
+# downloads, build products (tools/ creates them)
+/dl/
+/build/
+/out/
+
+# written by tools/extract-firmware.sh
+/firmware/*
+!/firmware/README.md
+
+# local settings of the builder
+/local.conf
+
+# local notes
+/private/
+/CLAUDE.md
+
+__pycache__/
+*.log

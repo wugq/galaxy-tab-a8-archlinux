@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 03:10:53 +0000
+Subject: [PATCH] dmaengine: sprd: Fix use-after-free of terminated cyclic
+ descriptors
+
+sprd_dma_terminate_all() frees the running descriptor directly. If its
+cyclic callback is still pending, vchan->cyclic keeps pointing to the
+freed descriptor and the vchan tasklet then reads the callback from it.
+
+Use vchan_terminate_vdesc(), which drops the pending callback under the
+channel lock, and implement device_synchronize() so that clients can wait
+for a callback which is already running.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/dma/sprd-dma.c | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/dma/sprd-dma.c b/drivers/dma/sprd-dma.c
+index 07be63916..82c450d5d 100644
+--- a/drivers/dma/sprd-dma.c
++++ b/drivers/dma/sprd-dma.c
+@@ -634,19 +634,15 @@ static int sprd_dma_alloc_chan_resources(struct dma_chan *chan)
+ static void sprd_dma_free_chan_resources(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+ 	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
++		vchan_terminate_vdesc(&schan->cur_desc->vd);
+ 
+ 	sprd_dma_stop(schan);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+ 
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
+-
+ 	vchan_free_chan_resources(&schan->vc);
+ 	pm_runtime_put(chan->device->dev);
+ }
+@@ -1058,26 +1054,29 @@ static int sprd_dma_resume(struct dma_chan *chan)
+ static int sprd_dma_terminate_all(struct dma_chan *chan)
+ {
+ 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
+-	struct virt_dma_desc *cur_vd = NULL;
+ 	unsigned long flags;
+ 	LIST_HEAD(head);
+ 
+ 	spin_lock_irqsave(&schan->vc.lock, flags);
+ 	if (schan->cur_desc)
+-		cur_vd = &schan->cur_desc->vd;
++		vchan_terminate_vdesc(&schan->cur_desc->vd);
+ 
+ 	sprd_dma_stop(schan);
+ 
+ 	vchan_get_all_descriptors(&schan->vc, &head);
+ 	spin_unlock_irqrestore(&schan->vc.lock, flags);
+ 
+-	if (cur_vd)
+-		sprd_dma_free_desc(cur_vd);
+-
+ 	vchan_dma_desc_free_list(&schan->vc, &head);
+ 	return 0;
+ }
+ 
++static void sprd_dma_synchronize(struct dma_chan *chan)
++{
++	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
++
++	vchan_synchronize(&schan->vc);
++}
++
+ static void sprd_dma_free_desc(struct virt_dma_desc *vd)
+ {
+ 	struct sprd_dma_desc *sdesc = to_sprd_dma_desc(vd);
+@@ -1177,6 +1176,7 @@ static int sprd_dma_probe(struct platform_device *pdev)
+ 	sdev->dma_dev.device_pause = sprd_dma_pause;
+ 	sdev->dma_dev.device_resume = sprd_dma_resume;
+ 	sdev->dma_dev.device_terminate_all = sprd_dma_terminate_all;
++	sdev->dma_dev.device_synchronize = sprd_dma_synchronize;
+ 
+ 	for (i = 0; i < chn_count; i++) {
+ 		dma_chn = &sdev->channels[i];

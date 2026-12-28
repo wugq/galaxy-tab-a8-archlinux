@@ -1,0 +1,10 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/share/kwin/effects/mobiletaskswitcher/contents/ui/TaskList.qml
+
+[Action]
+Description = Fixing Plasma Mobile's task switcher for Qt 6.12...
+When = PostTransaction
+Exec = /usr/bin/sed -i "s/function setTaskOffsetValue(value: int, immediately = false/function setTaskOffsetValue(value, immediately = false/" /usr/share/kwin/effects/mobiletaskswitcher/contents/ui/TaskList.qml

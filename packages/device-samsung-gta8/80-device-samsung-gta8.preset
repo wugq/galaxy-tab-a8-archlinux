@@ -1,0 +1,7 @@
+enable bluetooth.service
+enable gta8-pacman-init.service
+enable gta8-usb-network.service
+enable NetworkManager.service
+enable sprd-bt.service
+enable sshd.service
+enable systemd-networkd.service

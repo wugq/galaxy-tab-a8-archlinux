@@ -1,0 +1,14 @@
+[Unit]
+Description=USB network gadget
+After=sys-kernel-config.mount
+Wants=sys-kernel-config.mount
+ConditionPathExistsGlob=/sys/class/udc/*
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/samsung-gta8/usb-network
+ExecStop=/usr/lib/samsung-gta8/usb-network stop
+
+[Install]
+WantedBy=multi-user.target

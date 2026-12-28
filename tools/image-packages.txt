@@ -1,0 +1,32 @@
+# What the image has besides its dependencies. Anything that is a matter of taste or
+# language stays out: it is one pacman command away.
+
+base
+archlinuxarm-keyring
+sudo
+nano
+htop
+
+device-samsung-gta8
+device-samsung-gta8-plasma-mobile
+
+# Sound: PulseAudio, as on Nura; PipeWire is there for video only
+pulseaudio-alsa
+pulseaudio-bluetooth
+
+# Plasma, the parts that plasma-mobile only recommends
+bluedevil
+breeze-gtk
+kde-gtk-config
+kscreen
+plasma-settings
+polkit-kde-agent
+xdg-desktop-portal-kde
+xdg-user-dirs
+noto-fonts
+
+# Applications (the choice of Nura's Plasma Mobile)
+angelfish
+dolphin
+kclock
+qmlkonsole

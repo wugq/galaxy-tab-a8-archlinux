@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Fri, 25 Dec 2026 07:28:16 +0000
+Subject: [PATCH] dt-bindings: iio: imu: bmi270: Document Bosch BMI220
+
+The BMI220 is an I2C IMU used on some Samsung SM-X200 boards.
+Its chip ID and initialization image differ from the BMI260.
+---
+ Documentation/devicetree/bindings/iio/imu/bosch,bmi270.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/iio/imu/bosch,bmi270.yaml b/Documentation/devicetree/bindings/iio/imu/bosch,bmi270.yaml
+index 860a6c1fe..e856b4f74 100644
+--- a/Documentation/devicetree/bindings/iio/imu/bosch,bmi270.yaml
++++ b/Documentation/devicetree/bindings/iio/imu/bosch,bmi270.yaml
+@@ -19,6 +19,7 @@ description: |
+ properties:
+   compatible:
+     enum:
++      - bosch,bmi220
+       - bosch,bmi260
+       - bosch,bmi270
+ 

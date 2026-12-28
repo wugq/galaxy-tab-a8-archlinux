@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 03:10:54 +0000
+Subject: [PATCH] ASoC: sprd: Fix restarting a stopped PCM stream
+
+The DMA descriptor is set up in hw_params(), but terminating the transfer
+in the STOP trigger frees it. ALSA may start the stream again after only
+another prepare(), e.g. to recover from an underrun. The START trigger
+then submits the freed descriptor:
+
+  Unable to handle kernel paging request at virtual address dead000000000108
+  pc : vchan_tx_submit+0x4c/0xc8
+  Call trace:
+   vchan_tx_submit+0x4c/0xc8
+   sprd_pcm_trigger+0x60/0x1ec
+   snd_soc_pcm_component_trigger+0x1a4/0x1e4
+   ...
+   snd_pcm_do_start+0x38/0x68
+
+Set up the descriptor in prepare() instead and forget it on STOP. Add
+sync_stop() to make sure that the period callback has finished before the
+stream is prepared again or its resources are released, and release the
+DMA channels when hw_params() is called more than once.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/sprd/sprd-pcm-dma.c | 213 +++++++++++++++++++++-------------
+ 1 file changed, 130 insertions(+), 83 deletions(-)
+
+diff --git a/sound/soc/sprd/sprd-pcm-dma.c b/sound/soc/sprd/sprd-pcm-dma.c
+index bc927026e..49479f036 100644
+--- a/sound/soc/sprd/sprd-pcm-dma.c
++++ b/sound/soc/sprd/sprd-pcm-dma.c
+@@ -29,6 +29,7 @@ struct sprd_pcm_dma_data {
+ struct sprd_pcm_dma_private {
+ 	struct snd_pcm_substream *substream;
+ 	struct sprd_pcm_dma_data data[SPRD_PCM_CHANNEL_MAX];
++	struct sprd_pcm_dma_params *dma_params;
+ 	int hw_chan;
+ 	int dma_addr_offset;
+ };
+@@ -146,6 +147,8 @@ static void sprd_pcm_release_dma_channel(struct snd_pcm_substream *substream)
+ 	for (i = 0; i < SPRD_PCM_CHANNEL_MAX; i++) {
+ 		struct sprd_pcm_dma_data *data = &dma_private->data[i];
+ 
++		/* Releasing the channel also frees any unused descriptor. */
++		data->desc = NULL;
+ 		if (data->chan) {
+ 			dma_release_channel(data->chan);
+ 			data->chan = NULL;
+@@ -188,17 +191,15 @@ static int sprd_pcm_hw_params(struct snd_soc_component *component,
+ 			      struct snd_pcm_substream *substream,
+ 			      struct snd_pcm_hw_params *params)
+ {
+-	struct snd_pcm_runtime *runtime = substream->runtime;
+-	struct sprd_pcm_dma_private *dma_private = runtime->private_data;
++	struct sprd_pcm_dma_private *dma_private =
++		substream->runtime->private_data;
+ 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+ 	struct sprd_pcm_dma_params *dma_params;
+-	size_t totsize = params_buffer_bytes(params);
+-	size_t period = params_period_bytes(params);
+ 	int channels = params_channels(params);
+-	int is_playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
+-	struct scatterlist *sg;
+-	unsigned long flags;
+-	int ret, i, j, sg_num;
++
++	/* hw_params() may be called again without hw_free() in between. */
++	sprd_pcm_release_dma_channel(substream);
++	dma_private->dma_params = NULL;
+ 
+ 	dma_params = snd_soc_dai_get_dma_data(snd_soc_rtd_to_cpu(rtd, 0), substream);
+ 	if (!dma_params) {
+@@ -220,102 +221,144 @@ static int sprd_pcm_hw_params(struct snd_soc_component *component,
+ 		break;
+ 	}
+ 
+-	ret = sprd_pcm_request_dma_channel(component, substream, dma_params,
+-					   channels);
+-	if (ret)
++	dma_private->dma_params = dma_params;
++	dma_private->dma_addr_offset = params_buffer_bytes(params) / channels;
++
++	return sprd_pcm_request_dma_channel(component, substream, dma_params,
++					    channels);
++}
++
++static int sprd_pcm_prepare_channel(struct snd_soc_component *component,
++				    struct snd_pcm_substream *substream,
++				    struct scatterlist *sg, int sg_num, int i)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct sprd_pcm_dma_private *dma_private = runtime->private_data;
++	struct sprd_pcm_dma_params *dma_params = dma_private->dma_params;
++	struct sprd_pcm_dma_data *data = &dma_private->data[i];
++	dma_addr_t buf = runtime->dma_addr + i * dma_private->dma_addr_offset;
++	u32 sg_len = dma_private->dma_addr_offset / sg_num;
++	struct dma_slave_config config = { };
++	struct sprd_dma_linklist link = { };
++	enum dma_transfer_direction dir;
++	unsigned long flags;
++	int ret, j;
++
++	config.src_maxburst = dma_params->fragment_len[i];
++	config.src_addr_width = dma_params->datawidth[i];
++	config.dst_addr_width = dma_params->datawidth[i];
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		config.src_addr = buf;
++		config.dst_addr = dma_params->dev_phys[i];
++		dir = DMA_MEM_TO_DEV;
++	} else {
++		config.src_addr = dma_params->dev_phys[i];
++		config.dst_addr = buf;
++		dir = DMA_DEV_TO_MEM;
++	}
++
++	sg_init_table(sg, sg_num);
++	for (j = 0; j < sg_num; j++) {
++		sg_dma_len(&sg[j]) = sg_len;
++		sg_dma_address(&sg[j]) = buf + sg_len * j;
++	}
++
++	/* Configure the link-list address for the DMA engine link-list mode. */
++	link.virt_addr = (unsigned long)data->virt;
++	link.phy_addr = data->phys;
++
++	ret = dmaengine_slave_config(data->chan, &config);
++	if (ret) {
++		dev_err(component->dev,
++			"failed to set slave configuration: %d\n", ret);
+ 		return ret;
++	}
+ 
+-	sg_num = totsize / period;
+-	dma_private->dma_addr_offset = totsize / channels;
++	/*
++	 * We configure the DMA request mode, interrupt mode, channel mode and
++	 * channel trigger mode by the flags.
++	 */
++	flags = SPRD_DMA_FLAGS(SPRD_DMA_CHN_MODE_NONE, SPRD_DMA_NO_TRG,
++			       SPRD_DMA_FRAG_REQ, SPRD_DMA_TRANS_INT);
++	data->desc = data->chan->device->device_prep_slave_sg(data->chan, sg,
++							      sg_num, dir,
++							      flags, &link);
++	if (!data->desc) {
++		dev_err(component->dev, "failed to prepare slave sg\n");
++		return -ENOMEM;
++	}
+ 
+-	sg = devm_kcalloc(component->dev, sg_num, sizeof(*sg), GFP_KERNEL);
+-	if (!sg) {
+-		ret = -ENOMEM;
+-		goto sg_err;
++	if (!runtime->no_period_wakeup) {
++		data->desc->callback = sprd_pcm_dma_complete;
++		data->desc->callback_param = dma_private;
+ 	}
+ 
+-	for (i = 0; i < channels; i++) {
+-		struct sprd_pcm_dma_data *data = &dma_private->data[i];
+-		struct dma_chan *chan = data->chan;
+-		struct dma_slave_config config = { };
+-		struct sprd_dma_linklist link = { };
+-		enum dma_transfer_direction dir;
+-		struct scatterlist *sgt = sg;
+-
+-		config.src_maxburst = dma_params->fragment_len[i];
+-		config.src_addr_width = dma_params->datawidth[i];
+-		config.dst_addr_width = dma_params->datawidth[i];
+-		if (is_playback) {
+-			config.src_addr = runtime->dma_addr +
+-				i * dma_private->dma_addr_offset;
+-			config.dst_addr = dma_params->dev_phys[i];
+-			dir = DMA_MEM_TO_DEV;
+-		} else {
+-			config.src_addr = dma_params->dev_phys[i];
+-			config.dst_addr = runtime->dma_addr +
+-				i * dma_private->dma_addr_offset;
+-			dir = DMA_DEV_TO_MEM;
+-		}
++	return 0;
++}
++
++/*
++ * Stopping a stream terminates the DMA transfer, which frees its descriptor.
++ * A stream can be started again after only another prepare() (e.g. to recover
++ * from an underrun), so descriptors are set up here and not in hw_params().
++ */
++static int sprd_pcm_prepare(struct snd_soc_component *component,
++			    struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct sprd_pcm_dma_private *dma_private = runtime->private_data;
++	struct scatterlist *sg;
++	int ret = 0, i;
+ 
+-		sg_init_table(sgt, sg_num);
+-		for (j = 0; j < sg_num; j++, sgt++) {
+-			u32 sg_len = period / channels;
++	if (!dma_private->dma_params)
++		return 0;
+ 
+-			sg_dma_len(sgt) = sg_len;
+-			sg_dma_address(sgt) = runtime->dma_addr +
+-				i * dma_private->dma_addr_offset + sg_len * j;
+-		}
++	sg = kcalloc(runtime->periods, sizeof(*sg), GFP_KERNEL);
++	if (!sg)
++		return -ENOMEM;
+ 
+-		/*
+-		 * Configure the link-list address for the DMA engine link-list
+-		 * mode.
+-		 */
+-		link.virt_addr = (unsigned long)data->virt;
+-		link.phy_addr = data->phys;
++	for (i = 0; i < dma_private->hw_chan; i++) {
++		struct sprd_pcm_dma_data *data = &dma_private->data[i];
+ 
+-		ret = dmaengine_slave_config(chan, &config);
+-		if (ret) {
+-			dev_err(component->dev,
+-				"failed to set slave configuration: %d\n", ret);
+-			goto config_err;
+-		}
++		/* Keep a descriptor that was prepared but never submitted. */
++		if (!data->chan || data->desc)
++			continue;
+ 
+-		/*
+-		 * We configure the DMA request mode, interrupt mode, channel
+-		 * mode and channel trigger mode by the flags.
+-		 */
+-		flags = SPRD_DMA_FLAGS(SPRD_DMA_CHN_MODE_NONE, SPRD_DMA_NO_TRG,
+-				       SPRD_DMA_FRAG_REQ, SPRD_DMA_TRANS_INT);
+-		data->desc = chan->device->device_prep_slave_sg(chan, sg,
+-								sg_num, dir,
+-								flags, &link);
+-		if (!data->desc) {
+-			dev_err(component->dev, "failed to prepare slave sg\n");
+-			ret = -ENOMEM;
+-			goto config_err;
+-		}
++		ret = sprd_pcm_prepare_channel(component, substream, sg,
++					       runtime->periods, i);
++		if (ret)
++			break;
+ 
+-		if (!runtime->no_period_wakeup) {
+-			data->desc->callback = sprd_pcm_dma_complete;
+-			data->desc->callback_param = dma_private;
+-		}
++		data->pre_pointer = 0;
+ 	}
+ 
+-	devm_kfree(component->dev, sg);
+-
+-	return 0;
++	kfree(sg);
+ 
+-config_err:
+-	devm_kfree(component->dev, sg);
+-sg_err:
+-	sprd_pcm_release_dma_channel(substream);
+ 	return ret;
+ }
+ 
++static int sprd_pcm_sync_stop(struct snd_soc_component *component,
++			      struct snd_pcm_substream *substream)
++{
++	struct sprd_pcm_dma_private *dma_private =
++		substream->runtime->private_data;
++	int i;
++
++	for (i = 0; i < dma_private->hw_chan; i++) {
++		if (dma_private->data[i].chan)
++			dmaengine_synchronize(dma_private->data[i].chan);
++	}
++
++	return 0;
++}
++
+ static int sprd_pcm_hw_free(struct snd_soc_component *component,
+ 			    struct snd_pcm_substream *substream)
+ {
++	struct sprd_pcm_dma_private *dma_private =
++		substream->runtime->private_data;
++
+ 	sprd_pcm_release_dma_channel(substream);
++	dma_private->dma_params = NULL;
+ 
+ 	return 0;
+ }
+@@ -364,6 +407,8 @@ static int sprd_pcm_trigger(struct snd_soc_component *component,
+ 
+ 			if (data->chan)
+ 				dmaengine_terminate_async(data->chan);
++			/* Freed by the DMA driver, prepare() sets up a new one. */
++			data->desc = NULL;
+ 		}
+ 
+ 		break;
+@@ -461,7 +506,9 @@ static const struct snd_soc_component_driver sprd_soc_component = {
+ 	.close		= sprd_pcm_close,
+ 	.hw_params	= sprd_pcm_hw_params,
+ 	.hw_free	= sprd_pcm_hw_free,
++	.prepare	= sprd_pcm_prepare,
+ 	.trigger	= sprd_pcm_trigger,
++	.sync_stop	= sprd_pcm_sync_stop,
+ 	.pointer	= sprd_pcm_pointer,
+ 	.pcm_new	= sprd_pcm_new,
+ 	.compress_ops	= &sprd_platform_compress_ops,

@@ -1,0 +1,121 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# The stable kernel from kernel.org, with the tablet's hardware support as patches.
+
+pkgname=linux-samsung-gta8
+pkgver=7.3.11
+pkgrel=1
+pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
+arch=(aarch64)
+url='https://www.kernel.org'
+license=(GPL-2.0-only)
+depends=(coreutils kmod mkinitcpio)
+optdepends=('wireless-regdb: to set the correct wireless channels of your country')
+provides=(linux)
+options=(!strip !debug)
+
+_pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
+source=(
+  "https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz"
+  "https://raw.githubusercontent.com/librehat/pmaports/$_pmaports/device/testing/linux-samsung-gta8/reloc.S"
+  config
+  # hardware support, ported from librehat's kernel
+  0001-gta8-soc.patch
+  0002-gta8-cpufreq.patch
+  0003-gta8-usb.patch
+  0004-gta8-power-supply.patch
+  0005-gta8-display.patch
+  0006-gta8-touchscreen.patch
+  0007-gta8-audio.patch
+  0008-gta8-wifi-bluetooth.patch
+  0009-gta8-sensors.patch
+  0010-gta8-camera.patch
+  0011-gta8-dts.patch
+  # our own
+  0020-dt-bindings-iio-imu-bmi270-Document-Bosch-BMI220.patch
+  0021-iio-imu-bmi270-Expose-the-firmware-mounting-matrix.patch
+  0022-iio-imu-bmi270-Add-I2C-support-for-Bosch-BMI220.patch
+  0023-arm64-dts-sprd-Add-an-opt-in-Galaxy-Tab-A8-BMI220-va.patch
+  0024-dmaengine-sprd-Fix-use-after-free-of-terminated-cycl.patch
+  0025-ASoC-sprd-Fix-restarting-a-stopped-PCM-stream.patch
+)
+sha256sums=(
+  8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
+  3f1b5f27fe33fb6b3def62f9604905e85c251b6d644638b4fc6b1eecc1143b01
+  ccb3a613e0d29316eed10385e8f6438815976b8c02184ae5510638bb9150a4c4
+  f07e8b93dffba3a0d274c0680cfaf4f0eaafed7b14da150e64770defca8962cd
+  8a3cd36f99fe4bdbcef022fbe731fadd35bde7f10d97afe8d3164b140249535f
+  a8c1c40d73dfdffd4b567b5913797a4c30192a4ac81e3c4cf4b677ee76f3b7f8
+  39dc5a6422001a0d147daba97d85b055d19eb47e3237ef6255e169b9a6702047
+  52a7853c9d262d6c733914b153094ccbb5b1ad972cf4c8053c4a8944c0e8d576
+  797c034c9c6029fbbdbfd199d2b5425ca5cccab86b60746bd3065f92c4958211
+  c869126e6201eab8c9256042f54089c364b22e9b88230d2d3d29fe93d9cf5da9
+  3db1b604895db58f3b586739bd95b56d265ff47f3a049c5d9ac39611d0eb0ffa
+  fdf63dc6dfb7b89f3d6184c499c1778ac2d7902d94f23c17240819c8f3e838b1
+  cad30233a6926318eb4e46364c5e1f4412a95e2a47572401539a9212d00d66fc
+  094c7ef8774b6ad0459c908da32831627ba9ceefd9ef79b5dd4319255b5e46ff
+  391b642ede2ccc03afe3c0c4f9ecb513a7e5247c4793c836967007c6b1dec2e6
+  3ed9c79e03a807a597f7c7965f8cbe4e70aaf567619d0c9ed7fb74cab6dc6c91
+  0b9e2b5890c0621774abc9eb86dfea76a756bb3c08a306aa54bba9620f905eb2
+  f6f531d9f2d20e8d9f658994ad18f2fd74b19add47589a339566fc8a81a66f7d
+  1080e1c314d1cf0503a38f0fde40ccf9b8a87466e914df2d57967b97e6992692
+  cc6919c1316ada7338d4c0d1c28be5ca4c396990ef5ba18d0f54c48313c18aaf
+)
+
+export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname
+KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
+export KBUILD_BUILD_TIMESTAMP
+
+_make() {
+  # An empty LOCALVERSION keeps "+" out of the release.
+  make ARCH=arm64 LOCALVERSION= \
+    ${CROSS_COMPILE:+CROSS_COMPILE=$CROSS_COMPILE} "$@"
+}
+
+prepare() {
+  cd "linux-$pkgver"
+  local src
+  for src in "${source[@]}"; do
+    [[ $src == *.patch ]] || continue
+    echo "Applying $src..."
+    patch -Np1 <"../$src"
+  done
+  cp ../config .config
+  _make olddefconfig
+  _make -s kernelrelease >version
+}
+
+build() {
+  cd "linux-$pkgver"
+  unset CFLAGS CXXFLAGS LDFLAGS
+  _make Image modules dtbs
+
+  # The bootloader always jumps to 0x80080000, but an arm64 kernel has to start
+  # at a 2 MiB boundary. A 4 KiB stub in front of it moves it to the next one.
+  "${CROSS_COMPILE}as" ../reloc.S -o reloc.o
+  "${CROSS_COMPILE}objcopy" -O binary reloc.o reloc.bin
+  python3 - "$("${CROSS_COMPILE}nm" reloc.o | awk '$3 == "payload_size" { print $1 }')" <<'PY'
+import struct, sys
+stub = bytearray(open("reloc.bin", "rb").read())
+stub += bytes(4096 - len(stub))
+image = open("arch/arm64/boot/Image", "rb").read()
+image += bytes(-len(image) % 16)
+memsize = struct.unpack_from("<Q", image, 16)[0]
+struct.pack_into("<Q", stub, int(sys.argv[1], 16), len(image))
+struct.pack_into("<Q", stub, 16, 0x200000 + max(memsize, len(image)))
+open("Image.reloc", "wb").write(stub + image)
+PY
+}
+
+package() {
+  cd "linux-$pkgver"
+  local modulesdir
+  modulesdir="$pkgdir/usr/lib/modules/$(<version)"
+
+  install -Dm644 Image.reloc "$modulesdir/vmlinuz"
+  echo "$pkgname" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
+  install -Dm644 -t "$modulesdir/dtb" arch/arm64/boot/dts/sprd/ums512-samsung-gta8*.dtb
+  _make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist \
+    modules_install
+  rm -f "$modulesdir"/build
+}

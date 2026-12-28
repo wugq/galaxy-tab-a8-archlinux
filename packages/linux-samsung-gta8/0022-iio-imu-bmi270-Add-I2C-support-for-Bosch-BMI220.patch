@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Fri, 25 Dec 2026 07:28:34 +0000
+Subject: [PATCH] iio: imu: bmi270: Add I2C support for Bosch BMI220
+
+Match chip ID 0x26 and use a dedicated initialization image.
+Reject mismatched BMI220 configurations before writing to the device.
+Reset before loading the image as the SM-X200 can leave the device
+in a state where the initialization status reads 0x04.
+---
+ drivers/iio/imu/bmi270/bmi270.h      |  1 +
+ drivers/iio/imu/bmi270/bmi270_core.c | 28 ++++++++++++++++++++++++++++
+ drivers/iio/imu/bmi270/bmi270_i2c.c  |  2 ++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/drivers/iio/imu/bmi270/bmi270.h b/drivers/iio/imu/bmi270/bmi270.h
+index a6c420403..5f7906bbc 100644
+--- a/drivers/iio/imu/bmi270/bmi270.h
++++ b/drivers/iio/imu/bmi270/bmi270.h
+@@ -13,6 +13,7 @@ struct bmi270_chip_info {
+ };
+ 
+ extern const struct regmap_config bmi270_regmap_config;
++extern const struct bmi270_chip_info bmi220_chip_info;
+ extern const struct bmi270_chip_info bmi260_chip_info;
+ extern const struct bmi270_chip_info bmi270_chip_info;
+ 
+diff --git a/drivers/iio/imu/bmi270/bmi270_core.c b/drivers/iio/imu/bmi270/bmi270_core.c
+index e0a05db86..277e58dc8 100644
+--- a/drivers/iio/imu/bmi270/bmi270_core.c
++++ b/drivers/iio/imu/bmi270/bmi270_core.c
+@@ -22,6 +22,7 @@
+ /* Checked to prevent sending incompatible firmware to BMI160 devices */
+ #define BMI160_CHIP_ID_VAL				0xD1
+ 
++#define BMI220_CHIP_ID_VAL				0x26
+ #define BMI260_CHIP_ID_VAL				0x27
+ #define BMI270_CHIP_ID_VAL				0x24
+ #define BMI270_CHIP_ID_MSK				GENMASK(7, 0)
+@@ -142,6 +143,10 @@
+ #define BMI270_RAW_TO_MICRO(raw, scale) \
+ 	((((raw) % (scale)) * MEGA) / scale)
+ 
++#define BMI220_CMD_REG					0x7e
++#define BMI220_CMD_SOFT_RESET				0xb6
++
++#define BMI220_INIT_DATA_FILE "bmi220-init-data.fw"
+ #define BMI260_INIT_DATA_FILE "bmi260-init-data.fw"
+ #define BMI270_INIT_DATA_FILE "bmi270-init-data.fw"
+ 
+@@ -197,6 +202,13 @@ static const unsigned long bmi270_avail_scan_masks[] = {
+ 	0
+ };
+ 
++const struct bmi270_chip_info bmi220_chip_info = {
++	.name = "bmi220",
++	.chip_id = BMI220_CHIP_ID_VAL,
++	.fw_name = BMI220_INIT_DATA_FILE,
++};
++EXPORT_SYMBOL_NS_GPL(bmi220_chip_info, "IIO_BMI270");
++
+ const struct bmi270_chip_info bmi260_chip_info = {
+ 	.name = "bmi260",
+ 	.chip_id = BMI260_CHIP_ID_VAL,
+@@ -1489,6 +1501,11 @@ static int bmi270_validate_chip_id(struct bmi270_data *data)
+ 	if (chip_id == BMI160_CHIP_ID_VAL)
+ 		return -ENODEV;
+ 
++	/* Never cross-load BMI220 and BMI260/BMI270 configuration data. */
++	if (chip_id == BMI220_CHIP_ID_VAL ||
++	    data->chip_info->chip_id == BMI220_CHIP_ID_VAL)
++		return chip_id == data->chip_info->chip_id ? 0 : -ENODEV;
++
+ 	if (chip_id != data->chip_info->chip_id)
+ 		dev_info(dev, "Unexpected chip id 0x%x", chip_id);
+ 
+@@ -1606,6 +1623,16 @@ static int bmi270_chip_init(struct bmi270_data *data)
+ 	if (ret)
+ 		return ret;
+ 
++	/* BMI220 can only accept initialization data once per reset. */
++	if (data->chip_info == &bmi220_chip_info) {
++		ret = regmap_write(data->regmap, BMI220_CMD_REG,
++				   BMI220_CMD_SOFT_RESET);
++		if (ret)
++			return ret;
++
++		usleep_range(2000, 3000);
++	}
++
+ 	ret = bmi270_write_calibration_data(data);
+ 	if (ret)
+ 		return ret;
+@@ -1680,6 +1707,7 @@ const struct dev_pm_ops bmi270_core_pm_ops = {
+ };
+ EXPORT_SYMBOL_NS_GPL(bmi270_core_pm_ops, "IIO_BMI270");
+ 
++MODULE_FIRMWARE(BMI220_INIT_DATA_FILE);
+ MODULE_AUTHOR("Alex Lanzano");
+ MODULE_DESCRIPTION("BMI270 driver");
+ MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/imu/bmi270/bmi270_i2c.c b/drivers/iio/imu/bmi270/bmi270_i2c.c
+index 7c035e82e..d9cc000b7 100644
+--- a/drivers/iio/imu/bmi270/bmi270_i2c.c
++++ b/drivers/iio/imu/bmi270/bmi270_i2c.c
+@@ -32,6 +32,7 @@ static int bmi270_i2c_probe(struct i2c_client *client)
+ }
+ 
+ static const struct i2c_device_id bmi270_i2c_id[] = {
++	{ .name = "bmi220", .driver_data = (kernel_ulong_t)&bmi220_chip_info },
+ 	{ .name = "bmi260", .driver_data = (kernel_ulong_t)&bmi260_chip_info },
+ 	{ .name = "bmi270", .driver_data = (kernel_ulong_t)&bmi270_chip_info },
+ 	{ }
+@@ -48,6 +49,7 @@ static const struct acpi_device_id bmi270_acpi_match[] = {
+ MODULE_DEVICE_TABLE(acpi, bmi270_acpi_match);
+ 
+ static const struct of_device_id bmi270_of_match[] = {
++	{ .compatible = "bosch,bmi220", .data = &bmi220_chip_info },
+ 	{ .compatible = "bosch,bmi260", .data = &bmi260_chip_info },
+ 	{ .compatible = "bosch,bmi270", .data = &bmi270_chip_info },
+ 	{ }

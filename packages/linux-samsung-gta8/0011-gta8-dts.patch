@@ -1,0 +1,2482 @@
+Samsung Galaxy Tab A8: device tree
+
+From https://github.com/librehat/linux, branch gta8-v7.3.10, commit
+4fcb9d2141dc2edbf4bc40fbe6cad3848a0d85dc, 38 commits.
+
+Author: Simeon Huang <hzwhuang@gmail.com>
+---
+
+diff --git a/arch/arm64/boot/dts/sprd/Makefile b/arch/arm64/boot/dts/sprd/Makefile
+--- a/arch/arm64/boot/dts/sprd/Makefile
++++ b/arch/arm64/boot/dts/sprd/Makefile
+@@ -3,4 +3,5 @@
+ 			sp9860g-1h10.dtb	\
+ 			sp9863a-1h10.dtb	\
+ 			ums512-1h10.dtb		\
++			ums512-samsung-gta8.dtb \
+ 			ums9620-2h10.dtb
+diff --git a/arch/arm64/boot/dts/sprd/sc2730.dtsi b/arch/arm64/boot/dts/sprd/sc2730.dtsi
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/sprd/sc2730.dtsi
+@@ -0,0 +1,416 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Spreadtrum SC2730 PMIC dts file
++ *
++ * Copyright (C) 2018, Spreadtrum Communications Inc.
++ */
++
++&adi_bus {
++	sc2730_pmic: pmic@0 {
++		compatible = "sprd,sc2730";
++		reg = <0>;
++		spi-max-frequency = <26000000>;
++		interrupts = <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		watchdog@40 {
++			compatible = "sprd,sc2730-wdt", "sprd,sc27xx-wdt";
++			reg = <0x40>;
++		};
++
++		pmic_led: led-controller@180 {
++			compatible = "sprd,sc2730-bltc", "sprd,sc2731-bltc";
++			reg = <0x180>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			led0: led@0 {
++				label = "red";
++				reg = <0x0>;
++			};
++
++			led1: led@1 {
++				label = "green";
++				reg = <0x1>;
++			};
++
++			led2: led@2 {
++				label = "blue";
++				reg = <0x2>;
++			};
++		};
++
++		rtc@200 {
++			compatible = "sprd,sc2730-rtc", "sprd,sc2731-rtc";
++			reg = <0x200>;
++			interrupt-parent = <&sc2730_pmic>;
++			interrupts = <1>;
++		};
++
++		pmic_eic: gpio@280 {
++			compatible = "sprd,sc2730-eic", "sprd,sc2731-eic";
++			reg = <0x280>;
++			interrupt-parent = <&sc2730_pmic>;
++			interrupts = <4>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
++
++		efuse@300 {
++			compatible = "sprd,sc2730-efuse";
++			reg = <0x300>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			hwlocks = <&hwlock 12>;
++
++			pddelta_calib: calib@2 {
++				reg = <0x2 0x2>;
++				bits = <7 7>;
++			};
++
++			fgu_calib: calib@6 {
++				reg = <0x6 0x2>;
++				bits = <0 9>;
++			};
++
++			pdrc_calib: calib@7 {
++				reg = <0x7 0x1>;
++				bits = <1 7>;
++			};
++
++			typec_cc1_cal: calib@1a,0 {
++				reg = <0x1a 0x1>;
++				bits = <0 5>;
++			};
++
++			typec_cc2_cal: calib@1a,5 {
++				reg = <0x1a 0x2>;
++				bits = <5 5>;
++			};
++
++			pdref_calib: calib@1f {
++				reg = <0x1f 0x1>;
++				bits = <4 4>;
++			};
++
++			adc_big_scale: calib@24 {
++				reg = <0x24 0x2>;
++			};
++
++			adc_small_scale: calib@26 {
++				reg = <0x26 0x2>;
++			};
++		};
++
++		pmic_adc: adc@504 {
++			compatible = "sprd,sc2730-adc";
++			reg = <0x504>;
++			interrupt-parent = <&sc2730_pmic>;
++			interrupts = <0>;
++			#io-channel-cells = <1>;
++			hwlocks = <&hwlock 4>;
++			nvmem-cells = <&adc_big_scale>, <&adc_small_scale>;
++			nvmem-cell-names = "big_scale_calib", "small_scale_calib";
++		};
++
++		sc2730_fgu: fuel-gauge@c00 {
++			compatible = "sprd,sc2730-fgu";
++			reg = <0xc00>;
++			battery-detect-gpios = <&pmic_eic 3 GPIO_ACTIVE_HIGH>;
++			io-channels = <&pmic_adc 0>, <&pmic_adc 14>;
++			io-channel-names = "bat-temp", "charge-vol";
++			nvmem-cells = <&fgu_calib>;
++			nvmem-cell-names = "fgu_calib";
++			interrupt-parent = <&sc2730_pmic>;
++			interrupts = <3>;
++			status = "disabled";
++		};
++
++		pmic_typec_pd: pd@e00 {
++			compatible = "sprd,sc2730-pd";
++			reg = <0xe00>, <0x380>;
++			interrupt-parent = <&sc2730_pmic>;
++			interrupts = <9>, <8>;
++			nvmem-cells = <&pdrc_calib>, <&pddelta_calib>, <&pdref_calib>,
++				      <&typec_cc1_cal>, <&typec_cc2_cal>;
++			nvmem-cell-names = "pdrc_calib", "pddelta_calib", "pdref_calib",
++					   "typec_cc1_cal", "typec_cc2_cal";
++			status = "disabled";
++		};
++
++		sc2730_codec: audio-codec@1000 {
++			compatible = "sprd,sc2730-audio-codec";
++			reg = <0x1000>;
++			#sound-dai-cells = <1>;
++			status = "disabled";
++		};
++
++		vibrator@1b90 {
++			compatible = "sprd,sc2730-vibrator";
++			reg = <0x1b90>;
++		};
++
++		regulators {
++			vddcpu: dcdc-cpu {
++				regulator-name = "vddcpu";
++				regulator-min-microvolt = <200000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddgpu: dcdc-gpu {
++				regulator-name = "vddgpu";
++				regulator-min-microvolt = <200000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddcore: dcdc-core {
++				regulator-name = "vddcore";
++				regulator-min-microvolt = <200000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddmodem: dcdc-modem {
++				regulator-name = "vddmodem";
++				regulator-min-microvolt = <200000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddmem: dcdc-mem {
++				regulator-name = "vddmem";
++				regulator-min-microvolt = <400000>;
++				regulator-max-microvolt = <1593750>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddmemq: dcdc-memq {
++				regulator-name = "vddmemq";
++				regulator-min-microvolt = <400000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddgen0: dcdc-gen0 {
++				regulator-name = "vddgen0";
++				regulator-min-microvolt = <1220000>;
++				regulator-max-microvolt = <2410625>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddgen1: dcdc-gen1 {
++				regulator-name = "vddgen1";
++				regulator-min-microvolt = <850000>;
++				regulator-max-microvolt = <1643750>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddsram: dcdc-sram {
++				regulator-name = "vddsram";
++				regulator-min-microvolt = <200000>;
++				regulator-max-microvolt = <1596875>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			avdd18: ldo-avdd18 {
++				regulator-name = "avdd18";
++				regulator-min-microvolt = <1175000>;
++				regulator-max-microvolt = <1805000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddrf18: ldo-vddrf18 {
++				regulator-name = "vddrf18";
++				regulator-min-microvolt = <1175000>;
++				regulator-max-microvolt = <1805000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddcamio: ldo-vddcamio {
++				regulator-name = "vddcamio";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <1830000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddwcn: ldo-vddwcn {
++				regulator-name = "vddwcn";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <1845000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddcamd1: ldo-vddcamd1 {
++				regulator-name = "vddcamd1";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <1365000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddcamd0: ldo-vddcamd0 {
++				regulator-name = "vddcamd0";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <1365000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddrf1v25: ldo-vddrf1v25 {
++				regulator-name = "vddrf1v25";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <1365000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			avdd12: ldo-avdd12 {
++				regulator-name = "avdd12";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <1365000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddcama0: ldo-vddcama0 {
++				regulator-name = "vddcama0";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddcama1: ldo-vddcama1 {
++				regulator-name = "vddcama1";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddcammot: ldo-vddcammot {
++				regulator-name = "vddcammot";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddsim2: ldo-vddsim2 {
++				regulator-name = "vddsim2";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddemmccore: ldo-vddemmccore {
++				regulator-name = "vddemmccore";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++			};
++
++			vddsdcore: ldo-vddsdcore {
++				regulator-name = "vddsdcore";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddsdio: ldo-vddsdio {
++				regulator-name = "vddsdio";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vdd28: ldo-vdd28 {
++				regulator-name = "vdd28";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddwifipa: ldo-vddwifipa {
++				regulator-name = "vddwifipa";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vdd18_dcxo: ldo-vdd18-dcxo {
++				regulator-name = "vdd18-dcxo";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++				regulator-always-on;
++			};
++
++			vddusb33: ldo-vddusb33 {
++				regulator-name = "vddusb33";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++				regulator-boot-on;
++			};
++
++			vddldo0: ldo-vddldo0 {
++				regulator-name = "vddldo0";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddldo1: ldo-vddldo1 {
++				regulator-name = "vddldo1";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddldo2: ldo-vddldo2 {
++				regulator-name = "vddldo2";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++
++			vddkpled: ldo-vddkpled {
++				regulator-name = "vddkpled";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <3750000>;
++				regulator-ramp-delay = <25000>;
++			};
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/sprd/ums512.dtsi b/arch/arm64/boot/dts/sprd/ums512.dtsi
+--- a/arch/arm64/boot/dts/sprd/ums512.dtsi
++++ b/arch/arm64/boot/dts/sprd/ums512.dtsi
+@@ -7,12 +7,60 @@
+ 
+ #include <dt-bindings/clock/sprd,ums512-clk.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/power/sprd,ums512-power.h>
++#include <dt-bindings/reset/sprd,ums512-reset.h>
+ 
+ / {
+ 	interrupt-parent = <&gic>;
+ 	#address-cells = <2>;
+ 	#size-cells = <2>;
+ 
++	aliases {
++		i2c0 = &i2c0;
++		i2c1 = &i2c1;
++		i2c2 = &i2c2;
++		i2c3 = &i2c3;
++		i2c4 = &i2c4;
++		i2c5 = &aon_i2c0;
++		spi0 = &spi0;
++		spi1 = &spi1;
++		spi2 = &spi2;
++		spi3 = &spi3;
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		cache_efuse: nvmem@804 {
++			compatible = "sprd,ums512-cache-efuse", "nvmem-rmem";
++			reg = <0x0 0x804 0x0 0x60>;
++			no-map;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				scu_dvfs_bin: dvfs-bin@13 {
++					reg = <0x13 0x1>;
++					bits = <0 3>;
++				};
++
++				cluster0_dvfs_bin: dvfs-bin@17 {
++					reg = <0x17 0x1>;
++					bits = <0 3>;
++				};
++
++				cluster1_dvfs_bin: dvfs-bin@1b {
++					reg = <0x1b 0x1>;
++					bits = <0 3>;
++				};
++			};
++		};
++	};
++
+ 	cpus {
+ 		#address-cells = <2>;
+ 		#size-cells = <0>;
+@@ -37,10 +85,12 @@
+ 				core5 {
+ 					cpu = <&CPU5>;
+ 				};
+-				core6 {
++			};
++			cluster1 {
++				core0 {
+ 					cpu = <&CPU6>;
+ 				};
+-				core7 {
++				core1 {
+ 					cpu = <&CPU7>;
+ 				};
+ 			};
+@@ -51,7 +101,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x0>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU1: cpu@100 {
+@@ -59,7 +112,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x100>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU2: cpu@200 {
+@@ -67,7 +123,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x200>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU3: cpu@300 {
+@@ -75,7 +134,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x300>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU4: cpu@400 {
+@@ -83,7 +145,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x400>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU5: cpu@500 {
+@@ -91,7 +156,10 @@
+ 			compatible = "arm,cortex-a55";
+ 			reg = <0x0 0x500>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&LIT_CORE_PD>;
++			capacity-dmips-mhz = <448>;
++			dynamic-power-coefficient = <110>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU6: cpu@600 {
+@@ -99,7 +167,10 @@
+ 			compatible = "arm,cortex-a75";
+ 			reg = <0x0 0x600>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&BIG_CORE_PD>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <520>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		CPU7: cpu@700 {
+@@ -107,13 +178,25 @@
+ 			compatible = "arm,cortex-a75";
+ 			reg = <0x0 0x700>;
+ 			enable-method = "psci";
+-			cpu-idle-states = <&CORE_PD>;
++			cpu-idle-states = <&BIG_CORE_PD>;
++			capacity-dmips-mhz = <1024>;
++			dynamic-power-coefficient = <520>;
++			#cooling-cells = <2>;
+ 		};
+ 	};
+ 
+ 	idle-states {
+ 		entry-method = "psci";
+-		CORE_PD: cpu-pd {
++		LIT_CORE_PD: cpu-pd-lit {
++			compatible = "arm,idle-state";
++			entry-latency-us = <1000>;
++			exit-latency-us = <500>;
++			min-residency-us = <2500>;
++			local-timer-stop;
++			arm,psci-suspend-param = <0x00010000>;
++		};
++
++		BIG_CORE_PD: cpu-pd-big {
+ 			compatible = "arm,idle-state";
+ 			entry-latency-us = <4000>;
+ 			exit-latency-us = <4000>;
+@@ -154,12 +237,140 @@
+ 		interrupt-affinity = <&CPU6>, <&CPU7>;
+ 	};
+ 
++	disp: display-subsystem {
++		compatible = "sprd,display-subsystem";
++		ports = <&dpu_port>;
++		status = "disabled";
++	};
++
++	agdsp: audio-dsp {
++		compatible = "sprd,ums512-agdsp", "sprd,ums9230-agdsp";
++		sprd,syscon-aon-apb = <&aon_apb_regs>;
++		sprd,syscon-pmu-apb = <&pmu_apb_regs>;
++		mboxes = <&mailbox 5>;
++		#power-domain-cells = <0>;
++		status = "disabled";
++	};
++
++	sprd_pcm: audio-platform {
++		compatible = "sprd,pcm-platform";
++		dmas = <&agcp_dma 12>, <&agcp_dma 9>, <&agcp_dma 14>;
++		dma-names = "voice_c", "fast_p", "dspcap_c";
++		status = "disabled";
++	};
++
++	vbc: audio-routing {
++		compatible = "sprd,ums512-vbc", "sprd,ums9230-vbc";
++		sprd,dsp = <&agdsp>;
++		sprd,syscon-audcp-ahb = <&audcp_ahb_regs>;
++		sprd,syscon-pin-ctrl = <&pin_ctrl_regs>;
++		power-domains = <&agdsp>;
++		status = "disabled";
++	};
++
++	sound: sound {
++		compatible = "sprd,ums512-audio-card", "sprd,ums9230-audio-card";
++		sprd,pcm-platform = <&sprd_pcm>;
++		status = "disabled";
++	};
++
++	gpu_opp_table: opp-table-gpu {
++		compatible = "operating-points-v2";
++
++		opp-384000000 {
++			opp-hz = /bits/ 64 <384000000>;
++			opp-microvolt = <700000>;
++		};
++		opp-512000000 {
++			opp-hz = /bits/ 64 <512000000>;
++			opp-microvolt = <750000>;
++		};
++		opp-614400000 {
++			opp-hz = /bits/ 64 <614400000>;
++			opp-microvolt = <750000>;
++		};
++		opp-768000000 {
++			opp-hz = /bits/ 64 <768000000>;
++			opp-microvolt = <800000>;
++		};
++		opp-850000000 {
++			opp-hz = /bits/ 64 <850000000>;
++			opp-microvolt = <800000>;
++		};
++	};
++
+ 	soc: soc {
+ 		compatible = "simple-bus";
+ 		#address-cells = <2>;
+ 		#size-cells = <2>;
+ 		ranges;
+ 
++		pmsys: remoteproc@800000 {
++			compatible = "sprd,ums512-pmsys";
++			reg = <0x0 0x800000 0x0 0x4e000>;
++			sprd,smem-remap = <0x18000000 0x0 0x88000000 0x08000000>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++			sprd,syscon-aon-apb = <&aon_apb_regs>;
++			sprd,iram-data = <
++				0x00003800 0x00000009 0xf44f4818 0xf44f2380
++				0xf04f06c0 0x1d026800 0x1440f44f 0x05a0f44f
++				0x07e0f44f 0x0900f44f 0x0c10f44f 0x8024f8c0
++				0x12f8e882 0xf8df6c02 0xea42a038 0x6402020a
++				0x527cea4f 0x490b6582 0x0e04f101 0x8024f8c1
++				0x12f8e88e 0xea436c0b 0x640b030a 0xf240658a
++				0x60022202 0x4804600a 0x00004687 0x60600000
++				0x20000002 0x60400000 0x10040000
++			>;
++			firmware-name = "sprd/pm_sys.bin";
++			status = "disabled";
++
++			sipc {
++				#address-cells = <1>;
++				#size-cells = <0>;
++				label = "pmsys";
++				mboxes = <&mailbox 1>, <&mailbox 6>;
++
++				channel@4 {
++					reg = <4>;
++					sprd,channel-type = "sbuf";
++					sprd,channel-name = "pm_shub";
++					#address-cells = <1>;
++					#size-cells = <1>;
++					sprd,num-buffers = <2>;
++					sprd,tx-buf-size = <0x180>;
++					sprd,rx-buf-size = <0xb00>;
++
++					rpmsg@0 {
++						compatible = "sprd,shub";
++						reg = <0>, <0>;
++						sprd,channel-name = "shub_main";
++					};
++
++					rpmsg@1 {
++						reg = <1>, <1>;
++						sprd,channel-name = "shub_nowakeup";
++					};
++				};
++
++				channel@5 {
++					reg = <5>;
++					sprd,channel-type = "sbuf";
++					sprd,channel-name = "pm_log";
++					#address-cells = <1>;
++					#size-cells = <1>;
++					sprd,num-buffers = <1>;
++					sprd,tx-buf-size = <0x0>;
++					sprd,rx-buf-size = <0x500>;
++
++					rpmsg@0 {
++						reg = <0>, <0>;
++						sprd,channel-name = "pm_log0";
++					};
++				};
++			};
++		};
++
+ 		gic: interrupt-controller@12000000 {
+ 			compatible = "arm,gic-v3";
+ 			reg = <0x0 0x12000000 0 0x20000>,	/* GICD */
+@@ -197,6 +408,75 @@
+ 			reg = <0 0x31050000 0 0x9000>;
+ 		};
+ 
++		eic_debounce: gpio@32000000 {
++			compatible = "sprd,ums512-eic-debounce",
++				     "sprd,sc9860-eic-debounce";
++			reg = <0 0x32020000 0 0x80>,
++			      <0 0x32030000 0 0x80>,
++			      <0 0x32230000 0 0x80>,
++			      <0 0x32270000 0 0x80>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
++		eic_latch: gpio@32000080 {
++			compatible = "sprd,ums512-eic-latch",
++				     "sprd,sc9860-eic-latch";
++			reg = <0 0x32020080 0 0x20>,
++			      <0 0x32030080 0 0x20>,
++			      <0 0x32230080 0 0x20>,
++			      <0 0x32270080 0 0x20>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
++		eic_async: gpio@320000a0 {
++			compatible = "sprd,ums512-eic-async",
++				     "sprd,sc9860-eic-async";
++			reg = <0 0x320200a0 0 0x20>,
++			      <0 0x320300a0 0 0x20>,
++			      <0 0x322300a0 0 0x20>,
++			      <0 0x322700a0 0 0x20>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
++		eic_sync: gpio@320000c0 {
++			compatible = "sprd,ums512-eic-sync",
++				     "sprd,sc9860-eic-sync";
++			reg = <0 0x320200c0 0 0x20>,
++			      <0 0x320300c0 0 0x20>,
++			      <0 0x322300c0 0 0x20>,
++			      <0 0x322700c0 0 0x20>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++			interrupts = <GIC_SPI 72 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
++		aon_timer0: timer@32050000 {
++			compatible = "sprd,sc9860-timer";
++			reg = <0 0x32050000 0 0x20>;
++			interrupts = <GIC_SPI 71 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ext_32k>;
++		};
++
++		aon_timer1: timer@32050020 {
++			compatible = "sprd,sc9860-suspend-timer";
++			reg = <0 0x32050020 0 0x20>;
++			clocks = <&ext_32k>;
++		};
++
+ 		top_dvfs_apb_regs: syscon@322a0000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -254,6 +534,12 @@
+ 			};
+ 		};
+ 
++		anlg_phy_g1_regs: syscon@323a0000 {
++			compatible = "sprd,ums512-glbregs", "syscon",
++				     "simple-mfd";
++			reg = <0 0x323a0000 0 0x1000>;
++		};
++
+ 		anlg_phy_g2_regs: syscon@323b0000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -267,6 +553,14 @@
+ 				reg = <0x0 0x100>;
+ 				#clock-cells = <1>;
+ 			};
++
++			hsphy: phy@100 {
++				compatible = "sprd,ums512-hsphy";
++				reg = <0x100 0x2000>;
++				sprd,syscon-aon-apb = <&aon_apb_regs>;
++				#phy-cells = <0>;
++				status = "disabled";
++			};
+ 		};
+ 
+ 		anlg_phy_g3_regs: syscon@323c0000 {
+@@ -309,6 +603,18 @@
+ 			reg = <0 0x323f0000 0 0x3000>;
+ 		};
+ 
++		pin_ctrl_regs: syscon@32450000 {
++			compatible = "sprd,ums512-glbregs", "syscon",
++				     "simple-mfd";
++			reg = <0 0x32450000 0 0x1000>;
++
++			i2c0_mux: mux-controller {
++				compatible = "mmio-mux";
++				#mux-control-cells = <1>;
++				mux-reg-masks = <0x18 0x00000fff>;
++			};
++		};
++
+ 		aon_apb_regs: syscon@327d0000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -341,6 +647,34 @@
+ 				clock-names = "ext-26m";
+ 				#clock-cells = <1>;
+ 			};
++
++			pmu: power-controller {
++				compatible = "sprd,ums512-power-controller";
++				sprd,syscon-aon-apb = <&aon_apb_regs>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				#power-domain-cells = <1>;
++
++				power-domain@UMS512_POWER_DOMAIN_GPU_TOP {
++					reg = <UMS512_POWER_DOMAIN_GPU_TOP>;
++					#power-domain-cells = <0>;
++				};
++
++				power-domain@UMS512_POWER_DOMAIN_MM {
++					reg = <UMS512_POWER_DOMAIN_MM>;
++					#power-domain-cells = <0>;
++				};
++			};
++		};
++
++		mcdt: mcdt@33490000 {
++			compatible = "sprd,sc9860-mcdt";
++			reg = <0 0x33490000 0 0x170>;
++			interrupts = <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&audcpahb_gate CLK_AUDCP_MCDT_EB>;
++			power-domains = <&agdsp>;
++			sprd,ap-addr-offset = <0x32000000>;
++			status = "disabled";
+ 		};
+ 
+ 		audcp_apb_regs: syscon@3350d000 {
+@@ -358,6 +692,19 @@
+ 			};
+ 		};
+ 
++		agcp_dma: dma-controller@33580000 {
++			compatible = "sprd,ums512-dma", "sprd,sc9860-dma";
++			reg = <0 0x33580000 0 0x4000>;
++			interrupts = <GIC_SPI 180 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&audcpahb_gate CLK_AUDCP_DMA_AP_EB>,
++				 <&audcpahb_gate CLK_AUDCP_DMA_AP_ASHB_EB>;
++			clock-names = "enable", "ashb_eb";
++			power-domains = <&agdsp>;
++			#dma-cells = <1>;
++			dma-channels = <32>;
++			status = "disabled";
++		};
++
+ 		audcp_ahb_regs: syscon@335e0000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -373,6 +720,16 @@
+ 			};
+ 		};
+ 
++		dig_codec: audio-codec@33750000 {
++			compatible = "sprd,ums512-digital-codec",
++				     "sprd,ums9230-digital-codec";
++			reg = <0 0x33750000 0 0x1000>;
++			clocks = <&audcpahb_gate CLK_AUDCP_AUD_EB>;
++			power-domains = <&agdsp>;
++			#sound-dai-cells = <1>;
++			status = "disabled";
++		};
++
+ 		gpu_apb_regs: syscon@60100000 {
+ 			compatible = "sprd,ums512-glbregs", "syscon",
+ 				     "simple-mfd";
+@@ -383,8 +740,9 @@
+ 
+ 			gpu_clk: clock-controller@0 {
+ 				compatible = "sprd,ums512-gpu-clk";
+-				clocks = <&ext_26m>;
+-				clock-names = "ext-26m";
++				clocks = <&aonapb_gate CLK_GPU_EB>, <&ext_26m>;
++				clock-names = "enable", "ext-26m";
++				power-domains = <&pmu UMS512_POWER_DOMAIN_GPU_TOP>;
+ 				reg = <0x0 0x100>;
+ 				#clock-cells = <1>;
+ 			};
+@@ -407,7 +765,11 @@
+ 			mm_gate: clock-controller@0 {
+ 				compatible = "sprd,ums512-mm-gate-clk";
+ 				reg = <0x0 0x3000>;
++				clocks = <&aonapb_gate CLK_MM_EB>;
++				clock-names = "enable";
++				power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
+ 				#clock-cells = <1>;
++				#reset-cells = <1>;
+ 			};
+ 		};
+ 
+@@ -434,6 +796,60 @@
+ 			#clock-cells = <1>;
+ 		};
+ 
++		dpu: dpu@20300000 {
++			compatible = "sprd,ums512-dpu", "sprd,sharkl3-dpu";
++			reg = <0 0x20300000 0 0x800>;
++			interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&apahb_gate CLK_DISPC_EB>,
++				 <&ap_clk CLK_DISPC0_DPI>;
++			clock-names = "core", "dpi";
++			iommus = <&iommu_disp>;
++			status = "disabled";
++
++			dpu_port: port {
++				dpu_out: endpoint {
++					remote-endpoint = <&dsi_in>;
++				};
++			};
++		};
++
++		iommu_disp: iommu@20300800 {
++			compatible = "sprd,iommu-v1";
++			reg = <0 0x20300800 0 0x80>;
++			#iommu-cells = <0>;
++			clocks = <&apahb_gate CLK_DISPC_EB>;
++			sprd,iova-range = <0x90000000 0x10000000>;
++			status = "disabled";
++		};
++
++		dsi: dsi@20400000 {
++			compatible = "sprd,ums512-dsi-host";
++			reg = <0 0x20400000 0 0x1000>;
++			interrupts = <GIC_SPI 30 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 31 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&apahb_gate CLK_DSI_EB>;
++			clock-names = "pclk";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				port@0 {
++					reg = <0>;
++					dsi_in: endpoint {
++						remote-endpoint = <&dpu_out>;
++					};
++				};
++
++				dsi_port: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
+ 		aon_clk: clock-controller@32080000 {
+ 			compatible = "sprd,ums512-aonapb-clk";
+ 			reg = <0 0x32080000 0 0x1000>;
+@@ -447,11 +863,125 @@
+ 		mm_clk: clock-controller@62100000 {
+ 			compatible = "sprd,ums512-mm-clk";
+ 			reg = <0 0x62100000 0 0x1000>;
+-			clocks = <&ext_26m>;
+-			clock-names = "ext-26m";
++			clocks = <&mm_gate CLK_MM_CKG_EB>, <&ext_26m>;
++			clock-names = "enable", "ext-26m";
++			assigned-clocks = <&mm_clk CLK_MM_AHB>,
++					  <&mm_clk CLK_MM_MTX>;
++			assigned-clock-parents = <&pll2 CLK_TWPLL_153M6>,
++						 <&pll2 CLK_TWPLL_512M>;
++			power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
+ 			#clock-cells = <1>;
+ 		};
+ 
++		isp: isp@62000000 {
++			compatible = "sprd,ums512-isp";
++			reg = <0 0x62000000 0 0x40000>;
++			interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "ch0", "ch1";
++			clocks = <&mm_gate CLK_ISP_AHB_EB>,
++				 <&mm_gate CLK_ISP_AXI_EB>;
++			assigned-clocks = <&mm_clk CLK_ISP>;
++			assigned-clock-parents = <&pll2 CLK_TWPLL_512M>;
++			resets = <&mm_gate RESET_MM_AHB_ISP_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_ISP_AHB_SOFT_RST>;
++			reset-names = "core", "ahb";
++			power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
++			iommus = <&iommu_isp>;
++			status = "disabled";
++		};
++
++		iommu_isp: iommu@620ff000 {
++			compatible = "sprd,iommu-v1";
++			reg = <0 0x620ff000 0 0x80>;
++			clocks = <&mm_gate CLK_ISP_AHB_EB>;
++			power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
++			sprd,iova-range = <0x40000000 0x20000000>;
++			#iommu-cells = <0>;
++			status = "disabled";
++		};
++
++		camsys: camera-subsystem@62300000 {
++			compatible = "sprd,ums512-camsys";
++			reg = <0 0x62300000 0 0x1000>,
++			      <0 0x62400000 0 0x1000>,
++			      <0 0x62500000 0 0x1000>,
++			      <0 0x62900000 0 0x1000>,
++			      <0 0x62901000 0 0x1000>,
++			      <0 0x62902000 0 0x1000>,
++			      <0 0x62903000 0 0x1000>;
++			reg-names = "csi0",
++				    "csi1",
++				    "csi2",
++				    "dcam0",
++				    "dcam1",
++				    "dcam2",
++				    "dcam_axi";
++			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "dcam0", "dcam1", "dcam2";
++			clocks = <&aonapb_gate CLK_CPHY_CFG_EN>,
++				 <&mm_gate CLK_MM_CPHY_EB>,
++				 <&mm_gate CLK_MM_CSI0_EB>,
++				 <&mm_gate CLK_MM_CSI1_EB>,
++				 <&mm_gate CLK_MM_CSI2_EB>,
++				 <&mm_clk CLK_MIPI_CSI0>,
++				 <&mm_clk CLK_MIPI_CSI1>,
++				 <&mm_clk CLK_MIPI_CSI2>,
++				 <&mm_gate CLK_MM_MIPI_CSI0_EB>,
++				 <&mm_gate CLK_MM_MIPI_CSI1_EB>,
++				 <&mm_gate CLK_MM_MIPI_CSI2_EB>,
++				 <&mm_gate CLK_MM_DCAM_EB>,
++				 <&mm_gate CLK_DCAM_AXI_EB>;
++			clock-names = "cphy_cfg_en",
++				      "mm_cphy",
++				      "csi0",
++				      "csi1",
++				      "csi2",
++				      "mipi_csi0",
++				      "mipi_csi1",
++				      "mipi_csi2",
++				      "mipi_gate0",
++				      "mipi_gate1",
++				      "mipi_gate2",
++				      "dcam",
++				      "dcam_axi";
++			assigned-clocks = <&mm_clk CLK_DCAM_IF>,
++					  <&mm_clk CLK_DCAM_AXI>;
++			assigned-clock-parents = <&pll2 CLK_ISPPLL_468M>,
++						 <&pll2 CLK_ISPPLL_468M>;
++			resets = <&mm_gate RESET_MM_AHB_MIPI_CSI0_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_MIPI_CSI1_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_MIPI_CSI2_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_DCAM0_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_DCAM1_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_DCAM2_SOFT_RST>,
++				 <&mm_gate RESET_MM_AHB_DCAM_AXI_SOFT_RST>;
++			reset-names = "csi0",
++				      "csi1",
++				      "csi2",
++				      "dcam0",
++				      "dcam1",
++				      "dcam2",
++				      "dcam_axi";
++			sprd,syscon-mm-ahb = <&mm_ahb_regs>;
++			sprd,syscon-anlg-phy = <&anlg_phy_g10_regs>;
++			power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
++			iommus = <&iommu_dcam>;
++			status = "disabled";
++		};
++
++		iommu_dcam: iommu@6290f000 {
++			compatible = "sprd,iommu-v1";
++			reg = <0 0x6290f000 0 0x80>;
++			clocks = <&mm_gate CLK_MM_DCAM_EB>;
++			power-domains = <&pmu UMS512_POWER_DOMAIN_MM>;
++			sprd,iova-range = <0x40000000 0x40000000>;
++			#iommu-cells = <0>;
++			status = "disabled";
++		};
++
+ 		/* SoC Funnel */
+ 		funnel@3c002000 {
+ 			compatible = "arm,coresight-dynamic-funnel", "arm,primecell";
+@@ -821,6 +1351,32 @@
+ 			};
+ 		};
+ 
++		usb: usb@5fff0000 {
++			compatible = "sprd,ums512-musb", "sprd,musb";
++			reg = <0 0x5fff0000 0 0x2000>;
++			interrupts = <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "mc";
++			clocks = <&aonapb_gate CLK_OTG_UTMI_EB>;
++			phys = <&hsphy>;
++			status = "disabled";
++		};
++
++		gpu: gpu@60000000 {
++			compatible = "sprd,ums512-mali", "arm,mali-bifrost";
++			reg = <0 0x60000000 0 0x100000>;
++			interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "job", "mmu", "gpu";
++			clocks = <&gpu_clk CLK_GPU_CORE_EB>,
++				 <&gpu_clk CLK_GPU_MEM_EB>,
++				 <&gpu_clk CLK_GPU_SYS_EB>;
++			clock-names = "gpu", "mem", "bus";
++			operating-points-v2 = <&gpu_opp_table>;
++			power-domains = <&pmu UMS512_POWER_DOMAIN_GPU_TOP>;
++			status = "disabled";
++		};
++
+ 		apb@70000000 {
+ 			compatible = "simple-bus";
+ 			#address-cells = <1>;
+@@ -832,7 +1388,10 @@
+ 					     "sprd,sc9836-uart";
+ 				reg = <0x0 0x100>;
+ 				interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+-				clocks = <&ext_26m>;
++				clocks = <&apapb_gate CLK_UART0_EB>,
++					 <&ap_clk CLK_AP_UART0>,
++					 <&ext_26m>;
++				clock-names = "enable", "uart", "source";
+ 				status = "disabled";
+ 			};
+ 
+@@ -841,7 +1400,132 @@
+ 					     "sprd,sc9836-uart";
+ 				reg = <0x100000 0x100>;
+ 				interrupts = <GIC_SPI 3 IRQ_TYPE_LEVEL_HIGH>;
+-				clocks = <&ext_26m>;
++				clocks = <&apapb_gate CLK_UART1_EB>,
++					 <&ap_clk CLK_AP_UART1>,
++					 <&ext_26m>;
++				clock-names = "enable", "uart", "source";
++				status = "disabled";
++			};
++
++			i2c0: i2c@300000 {
++				compatible = "sprd,sc9860-i2c";
++				reg = <0x300000 0x100>;
++				interrupts = <GIC_SPI 11 IRQ_TYPE_LEVEL_HIGH>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&ap_clk CLK_AP_I2C0>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_I2C0_EB>;
++				clock-names = "i2c", "source", "enable";
++				status = "disabled";
++			};
++
++			i2c1: i2c@400000 {
++				compatible = "sprd,sc9860-i2c";
++				reg = <0x400000 0x100>;
++				interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&ap_clk CLK_AP_I2C1>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_I2C1_EB>;
++				clock-names = "i2c", "source", "enable";
++				status = "disabled";
++			};
++
++			i2c2: i2c@500000 {
++				compatible = "sprd,sc9860-i2c";
++				reg = <0x500000 0x100>;
++				interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&ap_clk CLK_AP_I2C2>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_I2C2_EB>;
++				clock-names = "i2c", "source", "enable";
++				status = "disabled";
++			};
++
++			i2c3: i2c@600000 {
++				compatible = "sprd,sc9860-i2c";
++				reg = <0x600000 0x100>;
++				interrupts = <GIC_SPI 14 IRQ_TYPE_LEVEL_HIGH>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&ap_clk CLK_AP_I2C3>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_I2C3_EB>;
++				clock-names = "i2c", "source", "enable";
++				status = "disabled";
++			};
++
++			i2c4: i2c@700000 {
++				compatible = "sprd,sc9860-i2c";
++				reg = <0x700000 0x100>;
++				interrupts = <GIC_SPI 15 IRQ_TYPE_LEVEL_HIGH>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				clocks = <&ap_clk CLK_AP_I2C4>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_I2C4_EB>;
++				clock-names = "i2c", "source", "enable";
++				status = "disabled";
++			};
++
++			spi0: spi@800000 {
++				compatible = "sprd,sc9860-spi";
++				reg = <0x800000 0x1000>;
++				interrupts = <GIC_SPI 5 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&ap_clk CLK_AP_SPI0>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_SPI0_EB>;
++				clock-names = "spi", "source", "enable";
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++			};
++
++			spi1: spi@900000 {
++				compatible = "sprd,sc9860-spi";
++				reg = <0x900000 0x1000>;
++				interrupts = <GIC_SPI 6 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&ap_clk CLK_AP_SPI1>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_SPI1_EB>;
++				clock-names = "spi", "source", "enable";
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++			};
++
++			spi2: spi@a00000 {
++				compatible = "sprd,sc9860-spi";
++				reg = <0xa00000 0x1000>;
++				interrupts = <GIC_SPI 7 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&ap_clk CLK_AP_SPI2>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_SPI2_EB>;
++				clock-names = "spi", "source", "enable";
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++			};
++
++			spi3: spi@b00000 {
++				compatible = "sprd,sc9860-spi";
++				reg = <0xb00000 0x1000>;
++				interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&ap_clk CLK_AP_SPI3>,
++					 <&ext_26m>,
++					 <&apapb_gate CLK_SPI3_EB>;
++				clock-names = "spi", "source", "enable";
++				#address-cells = <1>;
++				#size-cells = <0>;
+ 				status = "disabled";
+ 			};
+ 
+@@ -850,20 +1534,35 @@
+ 				reg = <0x1100000 0x1000>;
+ 				interrupts = <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH>;
+ 				clocks = <&ap_clk CLK_SDIO0_2X>,
+-					 <&apapb_gate CLK_SDIO0_EB>;
+-				clock-names = "sdio", "enable";
++					 <&apapb_gate CLK_SDIO0_EB>,
++					 <&aonapb_gate CLK_SDIO0_2X_EN>;
++				clock-names = "sdio", "enable", "2x_enable";
+ 				assigned-clocks = <&ap_clk CLK_SDIO0_2X>;
+ 				assigned-clock-parents = <&pll1 CLK_RPLL>;
+ 				status = "disabled";
+ 			};
+ 
++			sdio1: mmc@1200000 {
++				compatible = "sprd,sdhci-r11";
++				reg = <0x1200000 0x1000>;
++				interrupts = <GIC_SPI 20 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&ap_clk CLK_SDIO1_2X>,
++					 <&apapb_gate CLK_SDIO1_EB>,
++					 <&aonapb_gate CLK_SDIO1_2X_EN>;
++				clock-names = "sdio", "enable", "2x_enable";
++				assigned-clocks = <&ap_clk CLK_SDIO1_2X>;
++				assigned-clock-parents = <&pll2 CLK_LPLL_409M6>;
++				status = "disabled";
++			};
++
+ 			sdio3: mmc@1400000 {
+ 				compatible = "sprd,sdhci-r11";
+ 				reg = <0x1400000 0x1000>;
+ 				interrupts = <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>;
+ 				clocks = <&ap_clk CLK_EMMC_2X>,
+-					 <&apapb_gate CLK_EMMC_EB>;
+-				clock-names = "sdio", "enable";
++					 <&apapb_gate CLK_EMMC_EB>,
++					 <&aonapb_gate CLK_EMMC_2X_EN>;
++				clock-names = "sdio", "enable", "2x_enable";
+ 				assigned-clocks = <&ap_clk CLK_EMMC_2X>;
+ 				assigned-clock-parents = <&pll1 CLK_RPLL>;
+ 				status = "disabled";
+@@ -876,15 +1575,91 @@
+ 			#size-cells = <1>;
+ 			ranges = <0 0x0 0x32000000 0x1000000>;
+ 
++			aon_i2c0: i2c@60000 {
++				compatible = "sprd,ums512-hw-i2c";
++				reg = <0x60000 0x1000>;
++				interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>;
++				clocks = <&aon_clk CLK_AON_I2C>,
++					 <&ext_26m>,
++					 <&aonapb_gate CLK_I2C_EB>;
++				clock-names = "i2c", "source", "enable";
++				clock-frequency = <1000000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++			};
++
++			ap_gpio: gpio@70000 {
++				compatible = "sprd,ums512-gpio", "sprd,sc9860-gpio";
++				reg = <0x70000 0x10000>;
++				gpio-controller;
++				#gpio-cells = <2>;
++				interrupt-controller;
++				#interrupt-cells = <2>;
++				interrupts = <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>;
++			};
++
++			mailbox: mailbox@a0000 {
++				compatible = "sprd,ums512-mailbox";
++				reg = <0xa0000 0x8000>,
++				      <0xa8000 0x8000>;
++				#mbox-cells = <1>;
++				clocks = <&aonapb_gate CLK_MBOX_EB>;
++				clock-names = "enable";
++				interrupts = <GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH>,
++					     <GIC_SPI 83 IRQ_TYPE_LEVEL_HIGH>,
++					     <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>;
++				interrupt-names = "inbox", "outbox", "supp-outbox";
++			};
++
+ 			adi_bus: spi@100000 {
+ 				compatible = "sprd,ums512-adi";
+ 				reg = <0x100000 0x100000>;
++				hwlocks = <&hwlock 0>;
++				hwlock-names = "adi";
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				sprd,hw-channels = <2 0x18cc>, <3 0x18cc>, <13 0x1854>, <15 0x1874>,
+ 					<17 0x1844>,<19 0x1844>, <21 0x1864>, <30 0x1820>,
+ 					<35 0x19b8>, <39 0x19ac>;
+ 			};
++
++			cpudvfs: cpufreq@2a8000 {
++				compatible = "sprd,ums512-cpudvfs";
++				reg = <0x2a8000 0x1000>;
++				clocks = <&aon_clk CLK_TOP_DVFS>;
++				clock-names = "top-dvfs";
++				assigned-clocks = <&aon_clk CLK_TOP_DVFS>;
++				assigned-clock-parents = <&pll2 CLK_TWPLL_128M>;
++				sprd,syscon-aon-apb = <&aon_apb_regs>;
++				sprd,syscon-pmu-apb = <&pmu_apb_regs>;
++				sprd,syscon-top-dvfs = <&top_dvfs_apb_regs>;
++				sprd,syscon-anlg-g2 = <&anlg_phy_g2_regs>;
++				sprd,syscon-anlg-g3 = <&anlg_phy_g3_regs>;
++				nvmem-cells = <&cluster0_dvfs_bin>,
++					      <&cluster1_dvfs_bin>,
++					      <&scu_dvfs_bin>;
++				nvmem-cell-names = "cluster0", "cluster1", "scu";
++				status = "disabled";
++			};
++
++			ap_wdt: watchdog@2f0000 {
++				compatible = "sprd,sp9860-wdt";
++				reg = <0x2f0000 0x10000>;
++				interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_HIGH>;
++				timeout-sec = <30>;
++				clock-names = "enable", "rtc_enable";
++				clocks = <&aonapb_gate CLK_APCPU_WDG_EB>,
++					 <&aonapb_gate CLK_AC_WDG_RTC_EB>;
++			};
++
++			hwlock: hwspinlock@7f0000 {
++				compatible = "sprd,hwspinlock-r3p0";
++				reg = <0x7f0000 0x10000>;
++				#hwlock-cells = <1>;
++				clocks = <&aonapb_gate CLK_SPLK_EB>;
++				clock-names = "enable";
++			};
+ 		};
+ 	};
+ 
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -0,0 +1,977 @@
++// SPDX-License-Identifier: (GPL-2.0 OR MIT)
++/*
++ * Samsung Galaxy Tab A8 10.5 (2021) - SM-X200 (Wi-Fi) / SM-X205 (LTE)
++ * Unisoc UMS512 / Tiger T618 SoC
++ *
++ * Board Device Tree for Nura Edge / Mainline Linux
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/clock/sprd,ums512-clk.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/gpio-keys.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/media/sprd-camsys.h>
++#include <dt-bindings/usb/pd.h>
++#include "ums512.dtsi"
++#include "sc2730.dtsi"
++
++/ {
++	model = "Samsung Galaxy Tab A8 10.5 (2021)";
++	compatible = "samsung,gta8", "sprd,ums512";
++
++	/*
++	 * Matches stock base DTB sprd,sc-id. Note: LK still selects DTBO by
++	 * board_id 0x1100, so dtbo-noop.img must be flashed to the dtbo partition.
++	 */
++	sprd,sc-id = "ums512 1000 1000";
++
++	aliases {
++		serial0 = &uart0;
++		serial1 = &uart1;
++		mmc0 = &sdio3;
++		mmc1 = &sdio0;
++		mmc2 = &sdio1;
++	};
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x00 0x80000000 0x00 0xfffff000>;
++	};
++
++	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++		stdout-path = "serial1:115200n8";
++
++		framebuffer0: framebuffer@9e000000 {
++			compatible = "simple-framebuffer";
++			reg = <0x00 0x9e000000 0x00 0x009e4000>;
++			width = <1200>;
++			height = <1920>;
++			stride = <(1200 * 4)>;
++			format = "x8r8g8b8";
++			memory-region = <&framebuffer_region>;
++			clocks = <&apahb_gate CLK_DISPC_EB>,
++				 <&ap_clk CLK_DISPC0>,
++				 <&ap_clk CLK_DISPC0_DPI>,
++				 <&apahb_gate CLK_DSI_EB>;
++			/* ums512-dpu-kms owns the scanout; it reads this node's reg. */
++			status = "disabled";
++		};
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		ddrbist-mem@80000000 {
++			reg = <0x00 0x80000000 0x00 0x1000>;
++			no-map;
++		};
++
++		sysdumpinfo-mem@80001000 {
++			reg = <0x00 0x80001000 0x00 0x1000>;
++			no-map;
++		};
++
++		rebootescrow@81ff0000 {
++			reg = <0x00 0x81ff0000 0x00 0x10000>;
++			no-map;
++		};
++
++		audio_dma_region: audio-dma@87500000 {
++			compatible = "shared-dma-pool";
++			reg = <0x00 0x87500000 0x00 0x200000>;
++			no-map;
++		};
++
++		audio_dump_region: audio-dump@87700000 {
++			reg = <0x00 0x87700000 0x00 0x80000>;
++			no-map;
++		};
++
++		audio_fixed_region: audio-fixed@87780000 {
++			reg = <0x00 0x87780000 0x00 0x80000>;
++			no-map;
++		};
++
++		sipc-mem@87800000 {
++			reg = <0x00 0x87800000 0x00 0x800000>;
++			no-map;
++		};
++
++		sipc_pmsys_region: smem@88000000 {
++			compatible = "shared-dma-pool";
++			reg = <0x00 0x88000000 0x00 0x40000>;
++			no-map;
++		};
++
++		pmsys_region: pmsys@88040000 {
++			reg = <0x00 0x88040000 0x00 0x2c0000>;
++			no-map;
++		};
++
++		sipc_ss-mem@88300000 {
++			reg = <0x00 0x88300000 0x00 0x80000>;
++			no-map;
++		};
++
++		audiodsp-mem@89000000 {
++			reg = <0x00 0x89000000 0x00 0x600000>;
++			no-map;
++		};
++
++		cp-modem@89600000 {
++			reg = <0x00 0x89600000 0x00 0x5500000>;
++			no-map;
++		};
++
++		sec_debug_region@8f000000 {
++			reg = <0x00 0x8f000000 0x00 0x900000>;
++			no-map;
++		};
++
++		ss_plog@8f900000 {
++			reg = <0x00 0x8f900000 0x00 0x200000>;
++			no-map;
++		};
++
++		uboot_log-mem@92400000 {
++			reg = <0x00 0x92400000 0x00 0x80000>;
++			no-map;
++		};
++
++		sml-mem@94000000 {
++			reg = <0x00 0x94000000 0x00 0x40000>;
++			no-map;
++		};
++
++		tos-mem@94040000 {
++			reg = <0x00 0x94040000 0x00 0x5fc0000>;
++			no-map;
++		};
++
++		sh-mem@9a000000 {
++			reg = <0x00 0x9a000000 0x00 0x100000>;
++			no-map;
++		};
++
++		/* Bootloader splash framebuffer at 0x9e000000 (1200x1920 @ 32bpp) */
++		framebuffer_region: framebuffer@9e000000 {
++			reg = <0x00 0x9e000000 0x00 0x009e4000>;
++			no-map;
++		};
++
++		/*
++		 * TrustZone-firewalled SVP/DRM, FaceID, VDSP, and display carveouts
++		 * from stock live FDT. Must be no-map so buddy/CMA never allocate
++		 * pages in firewalled DDR (non-secure writes are dropped / read 0).
++		 */
++		drm-mem@e32ae000 {
++			reg = <0x00 0xe32ae000 0x00 0xc800000>;
++			no-map;
++		};
++
++		faceid-mem@efaae000 {
++			reg = <0x00 0xefaae000 0x00 0x500000>;
++			no-map;
++		};
++
++		vdsp-mem@f09ae000 {
++			reg = <0x00 0xf09ae000 0x00 0x3700000>;
++			no-map;
++		};
++
++		framebuffer-mem@fd708000 {
++			reg = <0x00 0xfd708000 0x00 0x1e5a000>;
++			no-map;
++		};
++
++		writeback-mem@ff562000 {
++			reg = <0x00 0xff562000 0x00 0xa1e000>;
++			no-map;
++		};
++
++		/* Ramoops / pstore persistent crash log buffer matching recovery FDT */
++		ramoops: ramoops@fff80000 {
++			compatible = "ramoops";
++			reg = <0x00 0xfff80000 0x00 0x40000>;
++			record-size = <0x8000>;
++			console-size = <0x8000>;
++			pmsg-size = <0x8000>;
++		};
++
++		debug-mem@100000000 {
++			reg = <0x01 0x00 0x00 0x1000>;
++			no-map;
++		};
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-power {
++			label = "Power Key";
++			gpios = <&pmic_eic 1 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_POWER>;
++			wakeup-source;
++			debounce-interval = <2>;
++		};
++
++		key-volumeup {
++			label = "Volume Up Key";
++			gpios = <&ap_gpio 125 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_VOLUMEUP>;
++			wakeup-source;
++			debounce-interval = <2>;
++		};
++
++		key-volumedown {
++			label = "Volume Down Key";
++			gpios = <&pmic_eic 4 GPIO_ACTIVE_HIGH>;
++			linux,code = <KEY_VOLUMEDOWN>;
++			wakeup-source;
++			debounce-interval = <2>;
++		};
++
++		switch-hall {
++			label = "Hall Sensor";
++			gpios = <&ap_gpio 84 GPIO_ACTIVE_LOW>;
++			linux,input-type = <EV_SW>;
++			linux,code = <SW_LID>;
++			wakeup-source;
++			debounce-interval = <20>;
++		};
++	};
++
++	bat: battery {
++		compatible = "simple-battery";
++		device-chemistry = "lithium-ion";
++		charge-full-design-microamp-hours = <6804000>;
++		constant-charge-voltage-max-microvolt = <4400000>;
++		constant-charge-current-max-microamp = <2900000>;
++		precharge-current-microamp = <180000>;
++		charge-term-current-microamp = <120000>;
++		voltage-min-design-microvolt = <3456000>;
++		factory-internal-resistance-micro-ohms = <120000>;
++		operating-range-celsius = <0 50>;
++		ocv-capacity-celsius = <20>;
++		ocv-capacity-table-0 =
++			<4354000 100>, <4293000 95>, <4236000 90>, <4180000 85>,
++			<4126000 80>,  <4075000 75>, <4027000 70>, <3985000 65>,
++			<3942000 60>,  <3887000 55>, <3854000 50>, <3830000 45>,
++			<3811000 40>,  <3796000 35>, <3782000 30>, <3765000 25>,
++			<3746000 20>,  <3722000 15>, <3693000 10>, <3681000 5>,
++			<3400000 0>;
++		resistance-temp-table =
++			<45 88>, <25 100>, <10 156>, <0 541>, <(-10) 683>, <(-20) 756>;
++	};
++
++	sprd-marlin3 {
++		compatible = "sprd,marlin3";
++		sdhci-name = <&sdio1>;
++		sprd,pmic = <&sc2730_pmic>;
++		avdd12-supply = <&vddwcn>;
++		avdd12-parent-bound-chip = <0x1a4c 0x01 0x00 0x01>;
++		avdd12-bound-wbreq = <0x1ac8 0x1000 0x00 0x1000>;
++		avdd33-supply = <&vddwifipa>;
++		avdd33-bound-wbreq = <0x1acc 0x04 0x00 0x04>;
++		dcxo18-supply = <&vddsim2>;
++		rfcustom-supply = <&vddkpled>;
++		clocks = <&aon_clk CLK_AUX0>, <&ext_32k>, <&aonapb_gate CLK_AUX0_EB>;
++		clock-names = "clk_32k", "source", "enable";
++		xtal-26m-clk-type = "TSX";
++		enable-gpios = <&ap_gpio 143 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&ap_gpio 95 GPIO_ACTIVE_HIGH>;
++		m2-to-ap-irq-gpios = <&ap_gpio 94 GPIO_ACTIVE_HIGH>;
++		m2-wakeup-ap-gpios = <&ap_gpio 32 GPIO_ACTIVE_HIGH>;
++		permit-ap-send-gpios = <&ap_gpio 121 GPIO_ACTIVE_HIGH>;
++		m2-to-ap-coexist-gpios = <&ap_gpio 119 GPIO_ACTIVE_HIGH>;
++		/* Use external GPIO RX IRQ (m2-wakeup-ap) + SDMA packet mode on sdhci-r11. */
++		blksz-512;
++	};
++
++	sprd-wlan {
++		compatible = "sprd,sc2355-wifi";
++	};
++
++	sprd-mtty {
++		compatible = "sprd,mtty";
++		sprd,name = "ttyBT";
++	};
++
++	i2c-mux {
++		compatible = "i2c-mux";
++		i2c-parent = <&i2c0>;
++		mux-controls = <&i2c0_mux 0>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/*
++		 * Camera I2C bus (PIN_CTRL_REGS + 0x18 [11:0] = 0x040 routes AP_I2C0
++		 * to SCL0/SDA0 pads). Multiple second-sourced factory modules may share
++		 * Slot 0 (rear, 4-lane CSI0) and Slot 1 (front, 2-lane CSI1).
++		 */
++		i2c@40 {
++			reg = <0x40>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			rear_vcm: camera-lens@c {
++				compatible = "dongwoon,dw9714";
++				reg = <0x0c>;
++				vcc-supply = <&vddcammot>;
++			};
++
++			camera@21 {
++				compatible = "hynix,hi846";
++				reg = <0x21>;
++				clocks = <&mm_gate CLK_MM_SENSOR0_EB>;
++				assigned-clocks = <&mm_clk CLK_SENSOR0>;
++				assigned-clock-parents = <&pll2 CLK_TWPLL_48M>;
++				assigned-clock-rates = <24000000>;
++				vddio-supply = <&vddcamio>;
++				vdda-supply = <&vddcama0>;
++				vddd-supply = <&vddcamd0>;
++				reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_LOW>;
++				shutdown-gpios = <&ap_gpio 46 GPIO_ACTIVE_LOW>;
++				orientation = <1>;
++				rotation = <270>;
++				lens-focus = <&rear_vcm>;
++
++				port {
++					rear_hi846_ep: endpoint {
++						remote-endpoint = <&csi_4lane_hi846_ep>;
++						data-lanes = <1 2 3 4>;
++						link-frequencies = /bits/ 64 <80000000 200000000>;
++					};
++				};
++			};
++
++			camera@31 {
++				compatible = "galaxycore,gc08a3";
++				reg = <0x31>;
++				clocks = <&mm_gate CLK_MM_SENSOR0_EB>;
++				assigned-clocks = <&mm_clk CLK_SENSOR0>;
++				assigned-clock-parents = <&pll2 CLK_TWPLL_48M>;
++				assigned-clock-rates = <24000000>;
++				dovdd-supply = <&vddcamio>;
++				avdd-supply = <&vddcama0>;
++				dvdd-supply = <&vddcamd0>;
++				reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_LOW>;
++				orientation = <1>;
++				rotation = <270>;
++				lens-focus = <&rear_vcm>;
++
++				port {
++					rear_gc08a3_ep: endpoint {
++						remote-endpoint = <&csi_4lane_gc08a3_ep>;
++						data-lanes = <1 2 3 4>;
++						link-frequencies = /bits/ 64 <336000000 207000000>;
++					};
++				};
++			};
++
++			camera@28 {
++				compatible = "hynix,hi556";
++				reg = <0x28>;
++				clocks = <&mm_gate CLK_MM_SENSOR1_EB>;
++				clock-names = "clk";
++				assigned-clocks = <&mm_clk CLK_SENSOR1>;
++				assigned-clock-parents = <&pll2 CLK_TWPLL_76M8>;
++				assigned-clock-rates = <19200000>;
++				dovdd-supply = <&vddcamio>;
++				avdd-supply = <&vddcama1>;
++				dvdd-supply = <&vddcamd1>;
++				reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_LOW>;
++
++				port {
++					front_hi556_ep: endpoint {
++						remote-endpoint = <&csi_2lane_hi556_ep>;
++						data-lanes = <1 2>;
++						link-frequencies = /bits/ 64 <437000000>;
++					};
++				};
++			};
++		};
++
++		/*
++		 * Sensor hub I2C bus (PIN_CTRL_REGS + 0x18 [11:0] = 0x101 routes AP_I2C0
++		 * to SCL2/SDA2 pads, matching LK).
++		 */
++		i2c@101 {
++			reg = <0x101>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			imu@69 {
++				compatible = "bosch,bmi320";
++				reg = <0x69>;
++				vdd-supply = <&vddldo0>;
++				vddio-supply = <&avdd18>;
++				mount-matrix = "0", "1", "0",
++					       "-1", "0", "0",
++					       "0", "0", "1";
++			};
++
++			magnetometer@2c {
++				compatible = "qstcorp,qmc6308";
++				reg = <0x2c>;
++				vdd-supply = <&vddldo0>;
++			};
++
++			magnetometer@30 {
++				compatible = "memsic,mmc5603";
++				reg = <0x30>;
++			};
++
++			light-sensor@53 {
++				compatible = "liteon,ltr308";
++				reg = <0x53>;
++			};
++
++			light-sensor@48 {
++				compatible = "sensortek,stk3311";
++				reg = <0x48>;
++			};
++		};
++	};
++};
++
++&uart0 {
++	status = "okay";
++};
++
++&uart1 {
++	status = "okay";
++};
++
++/* MicroSD Card */
++&vddsdcore {
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++};
++
++&vddsdio {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <3000000>;
++};
++
++&sdio0 {
++	status = "okay";
++	vmmc-supply = <&vddsdcore>;
++	vqmmc-supply = <&vddsdio>;
++	cd-gpios = <&eic_sync 19 GPIO_ACTIVE_HIGH>;
++	bus-width = <4>;
++	sprd,phy-delay-sd-uhs-sdr104 = <0x7f 0x73 0x72 0x72>;
++	sprd,phy-delay-sd-uhs-sdr50 = <0x6e 0x7f 0x01 0x01>;
++	sprd,phy-delay-sd-highspeed = <0x7f 0x53 0xc4 0xc4>;
++	sprd,phy-delay-legacy = <0x7f 0x1a 0x9a 0x9a>;
++	sd-uhs-sdr104;
++	sd-uhs-sdr50;
++	no-sdio;
++	no-mmc;
++};
++
++/* Internal eMMC (boot device) */
++&sdio3 {
++	status = "okay";
++	vmmc-supply = <&vddemmccore>;
++	bus-width = <8>;
++	voltage-ranges = <3000 3000>;
++	non-removable;
++	cap-mmc-hw-reset;
++	no-sd;
++	no-sdio;
++	mmc-hs400-enhanced-strobe;
++	mmc-hs400-1_8v;
++	mmc-hs200-1_8v;
++	mmc-ddr-1_8v;
++	sprd,phy-delay-mmc-hs400es = <0x40 0x7f 0x2d 0x2d>;
++	sprd,phy-delay-mmc-hs400 = <0x3f 0xdf 0x2f 0x2f>;
++	sprd,phy-delay-mmc-hs200 = <0x7f 0xde 0xd4 0xd4>;
++	sprd,phy-delay-mmc-ddr52 = <0x3e 0x37 0x24 0x24>;
++	sprd,phy-delay-mmc-highspeed = <0x60 0x30 0x30 0x30>;
++};
++
++/* USB2 PHY & MUSB dual-role OTG (ConfigFS peripheral + USB host) */
++&hsphy {
++	status = "okay";
++	phy-supply = <&vddusb33>;
++};
++
++&usb {
++	status = "okay";
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
++
++	port {
++		usb_hs_ep: endpoint {
++			remote-endpoint = <&tcpc_hs_ep>;
++		};
++	};
++};
++
++/*
++ * Touchscreens on SPI2 (0x70a00000): Himax HX83102E (CS 0),
++ * Novatek NT36523B (CS 1) & FocalTech FT8201AB (CS 2)
++ */
++&spi2 {
++	status = "okay";
++
++	touchscreen@0 {
++		compatible = "himax,hx83102e-spi";
++		reg = <0>;
++		spi-max-frequency = <9600000>;
++		spi-cpol;
++		spi-cpha;
++		interrupt-parent = <&eic_async>;
++		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&ap_gpio 145 GPIO_ACTIVE_LOW>;
++		touchscreen-size-x = <1200>;
++		touchscreen-size-y = <1920>;
++	};
++
++	touchscreen@1 {
++		compatible = "novatek,NVT-ts-spi-a8";
++		reg = <1>;
++		spi-max-frequency = <9600000>;
++		novatek,swrst-n8-addr = <0x0003f0fe>;
++		novatek,spi-rd-fast-addr = <0x0003f310>;
++		novatek,resolution = <1200 1920>;
++		novatek,area-size = <0x38 0x70 0x3c>;
++		novatek,max_touch_num = <10>;
++		novatek,reset-gpio = <&ap_gpio 145 GPIO_ACTIVE_HIGH>;
++		novatek,irq-gpio = <&eic_async 0 IRQ_TYPE_EDGE_RISING>;
++		novatek,fw_name = "nt36523b_qc_inx_fw.bin";
++	};
++
++	touchscreen@2 {
++		compatible = "focaltech,ft8201ab-spi";
++		reg = <2>;
++		spi-max-frequency = <6000000>;
++		interrupt-parent = <&eic_async>;
++		interrupts = <0 IRQ_TYPE_EDGE_FALLING>;
++		reset-gpios = <&ap_gpio 145 GPIO_ACTIVE_LOW>;
++		touchscreen-size-x = <1200>;
++		touchscreen-size-y = <1920>;
++	};
++};
++
++/*
++ * Native KMS on UMS512 DPU r4p0: adopts the bootloader-initialised MIPI-DSI
++ * video link (works across all SM-X200 panel vendors) and owns the 4-plane
++ * hardware DPU layer engine, VSYNC/page-flip IRQs, and CMA DMA scanout.
++ */
++&soc {
++	display@20300000 {
++		compatible = "sprd,ums512-dpu-kms";
++		reg = <0x00 0x20300000 0x00 0x800>,
++		      <0x00 0x20300800 0x00 0x80>,
++		      <0x00 0x20400000 0x00 0x1000>;
++		interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&apahb_gate CLK_DISPC_EB>,
++			 <&ap_clk CLK_DISPC0>,
++			 <&ap_clk CLK_DISPC0_DPI>,
++			 <&apahb_gate CLK_DSI_EB>;
++		clock-names = "core", "clk", "dpi", "dsi";
++		width-mm = <136>;
++		height-mm = <225>;
++		rotation = <90>;
++		sprd,boot-framebuffer = <&framebuffer0>;
++		sprd,ap-ahb = <&ap_ahb_regs>;
++		sprd,pmu-apb = <&pmu_apb_regs>;
++		sprd,anlg-phy-g1 = <&anlg_phy_g1_regs>;
++		reset-gpios = <&ap_gpio 50 GPIO_ACTIVE_HIGH>;
++		avdd-gpios = <&ap_gpio 139 GPIO_ACTIVE_HIGH>;
++		avee-gpios = <&ap_gpio 138 GPIO_ACTIVE_HIGH>;
++	};
++};
++
++/* Disabled so display@20300000 (ums512-dpu-kms) owns the DPU & VAU IOMMU */
++&disp {
++	status = "disabled";
++};
++
++&dpu {
++	status = "disabled";
++};
++
++&iommu_disp {
++	status = "disabled";
++};
++
++&dsi {
++	status = "disabled";
++};
++
++/* Mali-G52 MP2 Bifrost GPU (Panfrost) */
++&gpu {
++	status = "okay";
++	mali-supply = <&vddgpu>;
++};
++
++/* Bring-up: AP watchdog off (PMIC sc27xx_wdt handles bootloader-armed watchdog) */
++&ap_wdt {
++	status = "disabled";
++};
++
++/* Second-sourced switching chargers on I2C4 (0x70700000): SGM41542 (0x3b) or BQ25890/SY6970 (0x6a) */
++&i2c4 {
++	status = "okay";
++
++	sgm41542_chg: charger@3b {
++		compatible = "sgmicro,sgm41542";
++		reg = <0x3b>;
++		interrupt-parent = <&ap_gpio>;
++		interrupts = <156 IRQ_TYPE_EDGE_FALLING>;
++		input-current-limit-microamp = <2000000>;
++		input-voltage-limit-microvolt = <4500000>;
++		monitored-battery = <&bat>;
++
++		regulators {
++			sgm4154x_otg_vbus: otg-vbus {
++				regulator-name = "usb-otg-vbus";
++				regulator-min-microvolt = <4850000>;
++				regulator-max-microvolt = <5300000>;
++			};
++		};
++	};
++
++	bq25890_chg: charger@6a {
++		compatible = "ti,bq25890";
++		reg = <0x6a>;
++		interrupt-parent = <&ap_gpio>;
++		interrupts = <156 IRQ_TYPE_EDGE_FALLING>;
++		ti,battery-regulation-voltage = <4400000>;
++		ti,charge-current = <2900000>;
++		ti,termination-current = <128000>;
++		ti,precharge-current = <192000>;
++		ti,minimum-sys-voltage = <3500000>;
++		ti,boost-voltage = <5000000>;
++		ti,boost-max-current = <1300000>;
++		input-current-limit-microamp = <2000000>;
++		input-voltage-limit-microvolt = <4500000>;
++		monitored-battery = <&bat>;
++
++		bq25890_otg_vbus: usb-otg-vbus {
++			regulator-name = "usb-otg-vbus";
++		};
++	};
++};
++
++/* SC2730 PMIC Type-C & USB PD controller */
++&pmic_typec_pd {
++	/* OTG VBUS is resolved dynamically by name ("usb-otg-vbus") from whichever charger probes. */
++	status = "okay";
++
++	connector {
++		compatible = "usb-c-connector";
++		label = "USB-C";
++		data-role = "dual";
++		power-role = "dual";
++		try-power-role = "sink";
++		source-pdos = <PDO_FIXED(5000, 1000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM)>;
++		sink-pdos = <PDO_FIXED(5000, 2000,
++				       PDO_FIXED_DUAL_ROLE |
++				       PDO_FIXED_USB_COMM |
++				       PDO_FIXED_HIGHER_CAP)
++			     PDO_FIXED(9000, 1670, 0)>;
++		op-sink-microwatt = <10000000>;
++
++		port {
++			tcpc_hs_ep: endpoint {
++				remote-endpoint = <&usb_hs_ep>;
++			};
++		};
++	};
++};
++
++/* SC2730 PMIC Fuel Gauge Unit */
++&sc2730_fgu {
++	status = "okay";
++	monitored-battery = <&bat>;
++	/* Chargers advertise supplied_to = "sc27xx-fgu" dynamically so either variant can probe. */
++	sprd,calib-resistance-micro-ohms = <10000>;
++	sprd,comp-resistance-mohm = <26>;
++	sprd,voltage-temp-table =
++		<1092000 800>,  <984000 850>,  <878000 900>,  <776000 950>,
++		<679000 1000>,  <591000 1050>, <511000 1100>, <441000 1150>,
++		<379000 1200>,  <325000 1250>, <278000 1300>, <238000 1350>,
++		<204000 1400>,  <175000 1450>, <150000 1500>, <129000 1550>,
++		<112000 1600>,  <97000 1650>,  <84000 1700>,  <73000 1750>,
++		<63000 1800>,   <55000 1850>;
++};
++
++/* WCN Marlin3-Lite SDIO1 Interface (0x71200000) */
++&sdio1 {
++	bus-width = <4>;
++	non-removable;
++	no-sd;
++	no-mmc;
++	sprd,phy-delay-sd-uhs-sdr104 = <0x7f 0x76 0x69 0x69>;
++	sprd,phy-delay-sd-uhs-sdr50 = <0x7f 0xf7 0xf5 0xf5>;
++	sd-uhs-sdr50;
++	sd-uhs-sdr104;
++	keep-power-in-suspend;
++	status = "okay";
++};
++
++/* AON HW I2C0 (0x32060000): external FAN53555 buck for big cluster DCDC_CPU1 */
++&aon_i2c0 {
++	status = "okay";
++
++	fan53555: regulator@60 {
++		compatible = "fcs,fan53555";
++		reg = <0x60>;
++		regulator-name = "fan53555";
++		regulator-min-microvolt = <600000>;
++		regulator-max-microvolt = <1230000>;
++		regulator-ramp-delay = <64000>;
++		regulator-always-on;
++		fcs,suspend-voltage-selector = <1>;
++
++		regulator-state-mem {
++			regulator-off-in-suspend;
++		};
++	};
++};
++
++/* Hardware DVFS CPUFreq controller (0x322a8000) */
++&cpudvfs {
++	cpu1-supply = <&fan53555>;
++	status = "okay";
++};
++
++/* Audio Subsystem (AGDSP, AGCP DMA, MCDT, VBC v4, Digital & SC2730 Codecs, Quad AW88266A) */
++&agdsp {
++	memory-region = <&audio_fixed_region>;
++	status = "okay";
++};
++
++&agcp_dma {
++	status = "okay";
++};
++
++&mcdt {
++	status = "okay";
++};
++
++&sprd_pcm {
++	memory-region = <&audio_dma_region>;
++	status = "okay";
++};
++
++&vbc {
++	memory-region = <&audio_dma_region>;
++	status = "okay";
++};
++
++&dig_codec {
++	status = "okay";
++};
++
++&sc2730_codec {
++	status = "okay";
++};
++
++&i2c3 {
++	status = "okay";
++
++	aw88266a_lu: amplifier@34 {
++		compatible = "awinic,aw88266", "awinic,aw88261";
++		reg = <0x34>;
++		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_LOW>;
++		awinic,audio-channel = <0>;
++		sound-name-prefix = "SpkLU";
++		#sound-dai-cells = <0>;
++	};
++
++	aw88266a_rd: amplifier@35 {
++		compatible = "awinic,aw88266", "awinic,aw88261";
++		reg = <0x35>;
++		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_LOW>;
++		awinic,audio-channel = <1>;
++		sound-name-prefix = "SpkRD";
++		#sound-dai-cells = <0>;
++	};
++
++	aw88266a_ru: amplifier@36 {
++		compatible = "awinic,aw88266", "awinic,aw88261";
++		reg = <0x36>;
++		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_LOW>;
++		awinic,audio-channel = <2>;
++		sound-name-prefix = "SpkRU";
++		#sound-dai-cells = <0>;
++	};
++
++	aw88266a_ld: amplifier@37 {
++		compatible = "awinic,aw88266", "awinic,aw88261";
++		reg = <0x37>;
++		reset-gpios = <&ap_gpio 51 GPIO_ACTIVE_LOW>;
++		awinic,audio-channel = <3>;
++		sound-name-prefix = "SpkLD";
++		#sound-dai-cells = <0>;
++	};
++};
++
++&sound {
++	model = "samsung-gta8";
++	memory-region = <&audio_dma_region>;
++	widgets =
++		"Headphone", "Headphones",
++		"Speaker", "Speaker",
++		"Microphone", "Internal Mic",
++		"Microphone", "Back Mic",
++		"Microphone", "Headset Mic";
++	audio-routing =
++		"Headphones", "HPL_OUT",
++		"Headphones", "HPR_OUT",
++		"Speaker", "SpkLU DAC Output",
++		"Speaker", "SpkRD DAC Output",
++		"Speaker", "SpkRU DAC Output",
++		"Speaker", "SpkLD DAC Output",
++		"MIC_IN", "Internal Mic",
++		"MIC2_IN", "Back Mic",
++		"HPMIC_IN", "Headset Mic";
++	status = "okay";
++
++	iis0-dai-link {
++		link-name = "IIS0";
++		dai-format = "i2s";
++		frame-inversion;
++		sprd,fixed-fmt = <24>;
++
++		codec {
++			sound-dai = <&dig_codec 0>, <&sc2730_codec 0>;
++		};
++	};
++
++	iis1-dai-link {
++		link-name = "IIS1";
++		dai-format = "i2s";
++		frame-inversion;
++		sprd,fixed-fmt = <24>;
++
++		codec {
++			sound-dai = <&dig_codec 1>, <&sc2730_codec 1>;
++		};
++	};
++
++	iis2-dai-link {
++		link-name = "IIS2";
++		dai-format = "i2s";
++		sprd,iis-master;
++		sprd,fixed-fmt = <16>;
++
++		codec {
++			sound-dai = <&aw88266a_lu>, <&aw88266a_rd>,
++				    <&aw88266a_ru>, <&aw88266a_ld>;
++		};
++	};
++};
++
++/*
++ * I2C0 parent controller; physical pin multiplexing between cameras (0x040)
++ * and sensor hub sensors (0x101) is managed dynamically by i2c-mux above.
++ */
++&i2c0 {
++	clock-frequency = <100000>;
++	status = "okay";
++};
++
++/* Pin exact voltages on camera supplies since sensor drivers only toggle enable. */
++&vddcamio {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++};
++
++&vddcama0 {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&vddcama1 {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&vddcamd0 {
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <1200000>;
++};
++
++&vddcamd1 {
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <1200000>;
++};
++
++&vddcammot {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&iommu_dcam {
++	status = "okay";
++};
++
++&iommu_isp {
++	status = "okay";
++};
++
++&isp {
++	status = "okay";
++};
++
++&camsys {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@CAMSYS_CSI_4LANE {
++			reg = <CAMSYS_CSI_4LANE>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi_4lane_hi846_ep: endpoint@0 {
++				reg = <0>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&rear_hi846_ep>;
++			};
++
++			csi_4lane_gc08a3_ep: endpoint@1 {
++				reg = <1>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&rear_gc08a3_ep>;
++			};
++		};
++
++		port@CAMSYS_CSI_2LANE {
++			reg = <CAMSYS_CSI_2LANE>;
++
++			csi_2lane_hi556_ep: endpoint {
++				data-lanes = <0 1>;
++				remote-endpoint = <&front_hi556_ep>;
++			};
++		};
++	};
++};
++
++&vddldo0 {
++	regulator-always-on;
++};
++
++&vddkpled {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++	regulator-always-on;
++};
+diff --git a/Documentation/devicetree/bindings/arm/sprd/sprd.yaml b/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
+--- a/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
++++ b/Documentation/devicetree/bindings/arm/sprd/sprd.yaml
+@@ -33,6 +33,7 @@
+       - items:
+           - enum:
+               - sprd,ums512-1h10
++              - samsung,gta8
+           - const: sprd,ums512
+ 
+       - items:
