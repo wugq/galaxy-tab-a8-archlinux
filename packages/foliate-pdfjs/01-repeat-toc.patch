@@ -1,0 +1,41 @@
+--- a/src/toc.js
++++ b/src/toc.js
+@@ -8,6 +8,20 @@
+     'label': 'string',
+     'href': 'string',
+     'subitems': 'object',
++})
++
++// Tells also when the row that is selected already is selected again: a tap on it has to
++// go there, because the reader may have moved on since.
++const TOCSelection = GObject.registerClass({
++    GTypeName: 'FoliateTOCSelection',
++    Implements: [Gtk.SelectionModel],
++    Signals: { 'selected-again': {} },
++}, class extends Gtk.SingleSelection {
++    vfunc_select_item(pos) {
++        if (this.selected === pos) this.emit('selected-again')
++        else this.selected = pos
++        return true
++    }
+ })
+ 
+ GObject.registerClass({
+@@ -26,12 +40,14 @@
+     #parentMap = new Map()
+     constructor(params) {
+         super(params)
+-        this.model = new Gtk.SingleSelection({ autoselect: false, can_unselect: true })
+-        this.model.connect('selection-changed', sel => {
++        this.model = new TOCSelection({ autoselect: false, can_unselect: true })
++        const go = sel => {
+             if (!this.#shouldGoToTocItem) return
+             const href = sel.selected_item?.item?.href
+             if (href) this.emit('go-to-href', href)
+-        })
++        }
++        this.model.connect('selection-changed', go)
++        this.model.connect('selected-again', go)
+         this.connect('activate', (_, pos) => {
+             const { href } = this.model.model.get_item(pos).item ?? {}
+             if (href) this.emit('go-to-href', href)

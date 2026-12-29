@@ -1,0 +1,307 @@
+--- a/src/book-viewer.js
++++ b/src/book-viewer.js
+@@ -183,6 +183,7 @@
+             (req.select_files([encodeURI(this.#path)]), true),
+         'context-menu': this.#contextMenu.bind(this),
+     })
++    #pdf = false
+     #bookReady = false
+     #pinchFactor = 1
+     #dialogOpened = false
+@@ -222,7 +223,10 @@
+             }
+             else this.emit(payload.type, payload)
+         })
+-        this.connect('book-ready', () => this.#bookReady = true)
++        this.connect('book-ready', (_, { book }) => {
++            this.#pdf = book.type === 'application/pdf'
++            this.#bookReady = true
++        })
+         this.connect('dialog-open', () => this.#dialogOpened = true)
+         this.connect('dialog-close', () => this.#dialogOpened = false)
+ 
+@@ -243,6 +247,7 @@
+             'scroll-begin': () => isDiscrete = false,
+             'scroll': (_, dx, dy) => {
+                 if (this.#pinchFactor > 1
++                || this.#pdf && this.#webView.zoom_level > 1
+                 || this.viewSettings.scrolled
+                 || this.#dialogOpened) return false
+                 if (isDiscrete) scrollPageAsync(dx, dy)
+@@ -260,6 +265,8 @@
+                 dyLast = null
+             },
+         }))
++
++        this.#handlePinch()
+ 
+         // Mouse Forward/Backward
+         const gestureForward = new Gtk.GestureClick()
+@@ -281,7 +288,8 @@
+         this.#webView.connect('notify::zoom-level', webView => {
+             const z = webView.zoom_level
+             this.actionGroup.lookup_action('zoom-out').enabled = z > 0.2
+-            this.actionGroup.lookup_action('zoom-in').enabled = z < 4
++            this.actionGroup.lookup_action('zoom-in').enabled = z < this.#maxZoom
++            if (this.#bookReady && this.#pdf) this.#exec('reader.setZoom', z)
+         })
+ 
+         this.actionGroup = utils.addMethods(this, {
+@@ -336,6 +344,7 @@
+             },
+             autohideCursor: view.autohide_cursor,
+         })
++        if (this.#pdf) await this.#exec('reader.setZoom', this.#webView.zoom_level)
+     }
+     #contextMenu() {
+         return true
+@@ -349,9 +358,76 @@
+     reload() {
+         this.open()
+     }
+-    zoomIn() { this.#webView.zoom_level += 0.1 }
+-    zoomOut() { this.#webView.zoom_level -= 0.1 }
+-    zoomRestore() { this.#webView.zoom_level = 1 }
++    get #maxZoom() {
++        return this.#pdf ? 10 : 4
++    }
++    zoomIn() { this.#zoomBy(1.25, 0.1) }
++    zoomOut() { this.#zoomBy(1 / 1.25, -0.1) }
++    zoomRestore() { this.#zoomTo(1) }
++    #zoomBy(factor, difference) {
++        const z = this.#webView.zoom_level
++        if (!this.#pdf) return this.#zoomTo(z + difference)
++        const zoom = Math.min(z * factor, this.#maxZoom)
++        // do not miss the whole page
++        this.#zoomTo((z - 1) * (zoom - 1) < 0 ? 1 : zoom)
++    }
++    #zoomTo(zoom) {
++        // the middle of the view stays where it is
++        if (this.#pdf) this.#exec('reader.holdPosition', [.5, .5])
++        this.#webView.zoom_level = zoom
++    }
++    // WebKit enlarges pages three times at most, and only the picture of them. For PDF
++    // files, the fingers change the zoom level instead.
++    #handlePinch() {
++        const webView = this.#webView
++        // It runs before the gestures of WebKit because it is added later. They would begin
++        // again after it has claimed the fingers, so they are off until it ends. WebKit still
++        // sees the touches, or it would not know that the fingers are gone.
++        const gesture = new Gtk.GestureZoom()
++        const controllers = webView.observe_controllers()
++        let start = null, zoom, others = []
++        const stopOthers = () => {
++            others = Array.from({ length: controllers.get_n_items() }, (_, i) => controllers.get_item(i))
++                .filter(x => x instanceof Gtk.Gesture && x !== gesture)
++                .map(x => [x, x.propagation_phase])
++            for (const [x] of others) x.propagation_phase = Gtk.PropagationPhase.NONE
++        }
++        const getPosition = () => {
++            const [ok, x, y] = gesture.get_bounding_box_center()
++            return ok ? [x / webView.get_width(), y / webView.get_height()] : null
++        }
++        const finish = () => {
++            if (!start) return
++            start = null
++            for (const [x, phase] of others) x.propagation_phase = phase
++            others = []
++            // it is hard to meet the whole page exactly
++            if (Math.abs(zoom - 1) < .05) zoom = 1
++            if (webView.zoom_level === zoom) this.#exec('reader.setZoom', zoom)
++            else webView.zoom_level = zoom
++        }
++        webView.add_controller(utils.connect(gesture, {
++            'begin': () => {
++                const position = getPosition()
++                if (!this.#pdf || !this.#bookReady || !position) {
++                    gesture.set_state(Gtk.EventSequenceState.DENIED)
++                    return
++                }
++                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
++                stopOthers()
++                start = zoom = webView.zoom_level
++                this.#exec('reader.holdPosition', position)
++            },
++            'scale-changed': (_, scale) => {
++                const position = getPosition()
++                if (!start || !position) return
++                zoom = Math.max(Math.min(start, 1), Math.min(start * scale, this.#maxZoom))
++                this.#exec('reader.previewZoom', { scale: zoom / start, position })
++            },
++            'end': finish,
++            'cancel': finish,
++        }))
++    }
+     inspector() {
+         this.#webView.get_inspector().show()
+     }
+--- a/src/reader/reader.js
++++ b/src/reader/reader.js
+@@ -482,6 +482,16 @@
+     print() {
+         this.printRange(this.view.renderer.getContents()[0]?.doc)
+     }
++    setZoom(zoom) {
++        if (this.view?.isFixedLayout)
++            this.view.renderer.setAttribute('scale-factor', zoom)
++    }
++    holdPosition(position) {
++        this.view?.renderer.holdPosition?.(position)
++    }
++    previewZoom(params) {
++        this.view?.renderer.previewZoom?.(params)
++    }
+     async getCover() {
+         try {
+             const blob = await this.book.getCover?.()
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -259,7 +259,7 @@
+         isEvalSupported: false,
+     }).promise
+ 
+-    const book = { rendition: { layout: 'pre-paginated' } }
++    const book = { type: 'application/pdf', rendition: { layout: 'pre-paginated' } }
+ 
+     const { metadata, info } = await pdf.getMetadata() ?? {}
+     // TODO: for better results, parse `metadata.getRaw()`
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -30,7 +30,7 @@
+ }
+ 
+ export class FixedLayout extends HTMLElement {
+-    static observedAttributes = ['zoom']
++    static observedAttributes = ['zoom', 'scale-factor']
+     #root = this.attachShadow({ mode: 'closed' })
+     #observer = new ResizeObserver(() => this.#render())
+     #spreads
+@@ -48,6 +48,9 @@
+     #center
+     #side
+     #zoom
++    #scaleFactor = 1
++    #held
++    #swipe
+     constructor() {
+         super()
+ 
+@@ -71,6 +74,11 @@
+                 this.#zoom = value !== 'fit-width' && value !== 'fit-page'
+                     ? parseFloat(value) : value
+                 this.#render()
++                break
++            case 'scale-factor':
++                this.#scaleFactor = parseFloat(value) || 1
++                this.#render()
++                this.#release()
+                 break
+         }
+     }
+@@ -108,6 +116,7 @@
+                 if (!this.#loading.delete(resolve)) return
+                 const doc = iframe.contentDocument
+                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
++                if (onZoom) this.#handleSwipes(doc)
+                 const { width, height } = getViewport(doc, this.defaultViewport)
+                 resolve({
+                     element, iframe,
+@@ -131,7 +140,7 @@
+         const blankWidth = left.width ?? right.width
+         const blankHeight = left.height ?? right.height
+ 
+-        const scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
++        const fitScale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
+             ? this.#zoom
+             : this.#zoom === 'fit-width' ? (portrait || this.#center
+                 ? width / (target.width ?? blankWidth)
+@@ -145,6 +154,14 @@
+                     height / Math.max(
+                         left.height ?? blankHeight,
+                         right.height ?? blankHeight)))
++
++        const selfScaling = left.onZoom || right.onZoom
++        const scale = selfScaling ? fitScale * this.#scaleFactor : fitScale
++        // when centered, the left side of a page wider than the view is out of reach
++        if (selfScaling) this.style.justifyContent =
++            scale * (portrait || this.#center ? target.width ?? blankWidth
++                : (left.width ?? blankWidth) + (right.width ?? blankWidth)) > width + 1
++                ? 'flex-start' : ''
+ 
+         const transform = frame => {
+             let { element, iframe, width, height, blank, onZoom } = frame
+@@ -175,6 +192,74 @@
+             transform(left)
+             transform(right)
+         }
++    }
++    // Positions are fractions of the view: its size in CSS pixels depends on the zoom.
++    #getPoint([x, y]) {
++        const { left, top, width, height } = this.getBoundingClientRect()
++        return [left + x * width, top + y * height]
++    }
++    holdPosition(position) {
++        this.#swipe = null
++        this.#release()
++        const [x, y] = this.#getPoint(position)
++        const pages = [this.#center, this.#left, this.#right].filter(Boolean)
++            .filter(({ onZoom, element }) => onZoom && element.style.display !== 'none')
++            .map(({ element }) => ({ element, rect: element.getBoundingClientRect() }))
++            .filter(({ rect }) => rect.width)
++        if (!pages.length) return
++        const { element, rect } = pages.find(({ rect }) => x < rect.right) ?? pages.at(-1)
++        this.#held = {
++            pages, start: [x, y], position, element,
++            x: (x - rect.left) / rect.width,
++            y: (y - rect.top) / rect.height,
++        }
++    }
++    // only moves the pictures, until the zoom is set
++    previewZoom({ scale, position }) {
++        // A frame may see just one finger when a pinch spans both pages.
++        this.#swipe = null
++        const held = this.#held
++        if (!held) return
++        held.position = position
++        const [x, y] = this.#getPoint(position)
++        const [x0, y0] = held.start
++        for (const { element, rect } of held.pages) {
++            element.style.transformOrigin = `${x0 - rect.left}px ${y0 - rect.top}px`
++            element.style.transform = `translate(${x - x0}px, ${y - y0}px) scale(${scale})`
++        }
++    }
++    #release() {
++        const held = this.#held
++        if (!held) return
++        this.#held = null
++        for (const { element } of held.pages) element.style.transform = ''
++        // another page may be there by now
++        if (!held.element.isConnected) return
++        const rect = held.element.getBoundingClientRect()
++        const [x, y] = this.#getPoint(held.position)
++        this.scrollTo(this.scrollLeft + rect.left + held.x * rect.width - x,
++            this.scrollTop + rect.top + held.y * rect.height - y)
++    }
++    #handleSwipes(doc) {
++        doc.addEventListener('touchstart', e => {
++            const { screenX: x, screenY: y } = e.changedTouches[0]
++            this.#swipe = e.touches.length === 1 ? { x, y, time: e.timeStamp } : null
++        }, { passive: true })
++        doc.addEventListener('touchcancel', () => this.#swipe = null, { passive: true })
++        doc.addEventListener('touchend', e => {
++            const start = this.#swipe
++            this.#swipe = null
++            if (!start || e.touches.length) return
++            const { screenX, screenY } = e.changedTouches[0]
++            const dx = screenX - start.x, dy = screenY - start.y
++            const isSwipe = Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(dy)
++                && e.timeStamp - start.time < 500
++            // a page that is larger than the view is moved instead
++            if (!isSwipe || this.scrollWidth > this.clientWidth + 1
++            || doc.getSelection()?.isCollapsed === false) return
++            if (dx > 0 === this.rtl) this.next()
++            else this.prev()
++        })
+     }
+     async #showSpread({ left, right, center, side }, request) {
+         this.#side = null

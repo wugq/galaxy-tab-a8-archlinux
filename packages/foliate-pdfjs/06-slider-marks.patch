@@ -1,0 +1,11 @@
+--- a/src/navbar.js
++++ b/src/navbar.js
+@@ -105,6 +105,8 @@
+     }
+     loadSectionFractions(fractions) {
+         this.clear_marks()
++        // A mark for every page of a long book overwhelms the slider.
++        if (fractions.length > 200) return
+         for (const fraction of fractions.slice(1, -1))
+             this.add_mark(fraction, Gtk.PositionType.TOP, null)
+     }

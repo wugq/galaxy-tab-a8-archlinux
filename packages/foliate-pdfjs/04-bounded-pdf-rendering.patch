@@ -1,0 +1,330 @@
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -12,22 +12,144 @@
+ // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/annotation_layer_builder.css
+ const annotationLayerBuilderCSS = await fetchText(pdfjsPath('annotation_layer_builder.css'))
+ 
+-const render = async (page, doc, zoom) => {
+-    const scale = zoom * devicePixelRatio
+-    doc.documentElement.style.transform = `scale(${1 / devicePixelRatio})`
+-    doc.documentElement.style.transformOrigin = 'top left'
+-    doc.documentElement.style.setProperty('--scale-factor', scale)
+-    const viewport = page.getViewport({ scale })
+-
+-    // the canvas must be in the `PDFDocument`'s `ownerDocument`
+-    // (`globalThis.document` by default); that's where the fonts are loaded
+-    const canvas = document.createElement('canvas')
+-    canvas.height = viewport.height
+-    canvas.width = viewport.width
+-    const canvasContext = canvas.getContext('2d')
+-    await page.render({ canvasContext, viewport }).promise
+-    doc.querySelector('#canvas').replaceChildren(doc.adoptNode(canvas))
+-
++// Keep text and links in page coordinates. Only the bitmap needs device pixels.
++const maxPixels = 4_000_000
++const maxSide = 8192
++const fit = (width, height) => Math.min(maxSide / Math.max(width, height),
++    Math.sqrt(maxPixels / (width * height)))
++
++const createPainter = (page, doc) => {
++    const viewport = page.getViewport({ scale: 1 })
++    const { width, height } = viewport
++    const layer = doc.querySelector('#canvas')
++    const root = doc.documentElement
++    let timer, task, scale, base, detail, generation = 0
++    let retries = 0
++    renderLayers(page, doc, viewport).catch(e => console.warn(e))
++
++    const draw = async (density, x, y, w, h, id) => {
++        // Fonts are installed in the parent document.
++        const buffer = document.createElement('canvas')
++        const canvas = doc.createElement('canvas')
++        buffer.width = w
++        buffer.height = h
++        const canvasContext = buffer.getContext('2d', { alpha: false, willReadFrequently: true })
++        task = page.render({ canvasContext, viewport,
++            transform: [density, 0, 0, density, -x, -y] })
++        try {
++            await task.promise
++            if (generation !== id) return
++            const bitmap = await createImageBitmap(buffer)
++            if (generation !== id) {
++                bitmap.close()
++                return
++            }
++            canvas.width = w
++            canvas.height = h
++            canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap)
++            Object.assign(canvas.style, {
++                position: 'absolute', left: x / density + 'px', top: y / density + 'px',
++                width: w / density + 'px', height: h / density + 'px',
++            })
++            layer.append(canvas)
++            return { canvas, density, x, y, w, h }
++        } finally {
++            if (generation === id) task = null
++            buffer.width = buffer.height = 0
++        }
++    }
++    const release = image => {
++        if (!image) return
++        image.canvas.getContext('bitmaprenderer').transferFromImageBitmap(null)
++        image.canvas.remove()
++        image.canvas.width = image.canvas.height = 0
++    }
++    const paint = async id => {
++        const density = scale * devicePixelRatio
++        const limit = fit(width, height)
++        const low = Math.min(density, limit)
++        if (base?.density !== low) {
++            const image = await draw(low, 0, 0, Math.max(1, Math.floor(width * low)),
++                Math.max(1, Math.floor(height * low)), id)
++            if (!image) return
++            release(base)
++            image.canvas.style.width = width + 'px'
++            image.canvas.style.height = height + 'px'
++            base = image
++            release(detail)
++            detail = null
++        }
++        if (density <= limit) return
++        const frame = doc.defaultView?.frameElement
++        if (!frame?.isConnected || !frame.offsetWidth) return
++        const rect = frame.getBoundingClientRect()
++        const ratio = devicePixelRatio
++        const left = Math.max(0, Math.floor(-rect.left * ratio))
++        const top = Math.max(0, Math.floor(-rect.top * ratio))
++        // Include the edges when WebKit rounds the viewport to CSS pixels.
++        const right = Math.ceil(Math.min(rect.width, innerWidth + 1 - rect.left) * ratio)
++        const bottom = Math.ceil(Math.min(rect.height, innerHeight + 1 - rect.top) * ratio)
++        if (right <= left || bottom <= top) return
++        if (detail?.requestedDensity === density && detail.left <= left && detail.top <= top
++            && detail.right >= right && detail.bottom >= bottom) return
++
++        // Keep a margin for short scrolls when it fits at full resolution.
++        const visibleWidth = right - left, visibleHeight = bottom - top
++        const bounds = margin => {
++            const x = Math.max(0, left - Math.ceil(visibleWidth * margin))
++            const y = Math.max(0, top - Math.ceil(visibleHeight * margin))
++            const r = Math.min(Math.ceil(rect.width * ratio), right + Math.ceil(visibleWidth * margin))
++            const b = Math.min(Math.ceil(rect.height * ratio), bottom + Math.ceil(visibleHeight * margin))
++            return [x, y, r, b]
++        }
++        const [x, y, r, b] = [0.25, 0.125, 0.0625].map(bounds)
++            .find(([x, y, r, b]) => fit(r - x, b - y) >= 1) ?? [left, top, right, bottom]
++        const factor = Math.min(1, fit(r - x, b - y))
++        const image = await draw(density * factor, x * factor, y * factor,
++            Math.max(1, Math.floor((r - x) * factor)),
++            Math.max(1, Math.floor((b - y) * factor)), id)
++        if (image) {
++            release(detail)
++            detail = { ...image, requestedDensity: density, left: x, top: y, right: r, bottom: b }
++        }
++    }
++    const schedule = (delay = base ? 120 : 0) => {
++        clearTimeout(timer)
++        task?.cancel()
++        const id = ++generation
++        timer = setTimeout(async () => {
++            try {
++                await paint(id)
++                if (generation === id) retries = 0
++            } catch (error) {
++                if (generation !== id || error.name === 'RenderingCancelledException') return
++                console.warn(error)
++                if (retries < 3) {
++                    retries++
++                    schedule(1000)
++                }
++            }
++        }, delay)
++    }
++    return {
++        zoom(value) {
++            scale = value
++            root.style.transform = `scale(${scale})`
++            schedule()
++        },
++        move: () => schedule(),
++        close() {
++            generation++
++            clearTimeout(timer)
++            task?.cancel()
++            release(base)
++            release(detail)
++            page.cleanup()
++        },
++    }
++}
++
++const renderLayers = async (page, doc, viewport) => {
+     const container = doc.querySelector('.textLayer')
+     const textLayer = new pdfjsLib.TextLayer({
+         textContentSource: await page.streamTextContent(),
+@@ -70,11 +192,13 @@
+ const renderPage = async (page, getImageBlob) => {
+     const viewport = page.getViewport({ scale: 1 })
+     if (getImageBlob) {
++        const { width, height } = viewport
++        const cover = page.getViewport({ scale: Math.min(512 / width, fit(width, height)) })
+         const canvas = document.createElement('canvas')
+-        canvas.height = viewport.height
+-        canvas.width = viewport.width
++        canvas.height = cover.height
++        canvas.width = cover.width
+         const canvasContext = canvas.getContext('2d')
+-        await page.render({ canvasContext, viewport }).promise
++        await page.render({ canvasContext, viewport: cover }).promise
+         return new Promise(resolve => canvas.toBlob(resolve))
+     }
+     const src = URL.createObjectURL(new Blob([`
+@@ -83,6 +207,12 @@
+         <meta charset="utf-8">
+         <meta name="viewport" content="width=${viewport.width}, height=${viewport.height}">
+         <style>
++        html {
++            --scale-factor: 1;
++            transform-origin: top left;
++            width: ${viewport.width}px;
++            height: ${viewport.height}px;
++        }
+         html, body {
+             margin: 0;
+             padding: 0;
+@@ -94,8 +224,19 @@
+         <div class="textLayer"></div>
+         <div class="annotationLayer"></div>
+     `], { type: 'text/html' }))
+-    const onZoom = ({ doc, scale }) => render(page, doc, scale)
+-    return { src, onZoom }
++    let painter
++    return {
++        src,
++        onZoom: ({ doc, scale }) => {
++            painter ??= createPainter(page, doc)
++            painter.zoom(scale)
++        },
++        onMove: () => painter?.move(),
++        unload: () => {
++            URL.revokeObjectURL(src)
++            painter?.close()
++        },
++    }
+ }
+ 
+ const makeTOCItem = item => ({
+@@ -138,16 +279,9 @@
+     const outline = await pdf.getOutline()
+     book.toc = outline?.map(makeTOCItem)
+ 
+-    const cache = new Map()
+-    book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
++    book.sections = Array.from({ length: pdf.numPages }, (_, i) => ({
+         id: i,
+-        load: async () => {
+-            const cached = cache.get(i)
+-            if (cached) return cached
+-            const url = await renderPage(await pdf.getPage(i + 1))
+-            cache.set(i, url)
+-            return url
+-        },
++        load: async () => renderPage(await pdf.getPage(i + 1)),
+         size: 1000,
+     }))
+     book.isExternal = uri => /^\w+:/i.test(uri)
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -63,6 +63,7 @@
+         }`)
+ 
+         this.#observer.observe(this)
++        this.addEventListener('scroll', () => this.#move(), { passive: true })
+     }
+     attributeChangedCallback(name, _, value) {
+         switch (name) {
+@@ -73,10 +74,18 @@
+                 break
+         }
+     }
++    #dispose = []
++    #clear() {
++        for (const dispose of this.#dispose.splice(0)) dispose()
++    }
++    #move() {
++        for (const frame of [this.#left, this.#right, this.#center]) frame?.onMove?.()
++    }
+     async #createFrame({ index, src: srcOption }) {
+         const srcOptionIsString = typeof srcOption === 'string'
+         const src = srcOptionIsString ? srcOption : srcOption?.src
+         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
++        if (srcOption?.unload) this.#dispose.push(srcOption.unload)
+         const element = document.createElement('div')
+         const iframe = document.createElement('iframe')
+         element.append(iframe)
+@@ -104,7 +113,7 @@
+                     element, iframe,
+                     width: parseFloat(width),
+                     height: parseFloat(height),
+-                    onZoom,
++                    index, onZoom, onMove: srcOption?.onMove,
+                 })
+             }, { once: true })
+             iframe.src = src
+@@ -172,6 +181,7 @@
+         this.#index = -1
+         for (const resolve of this.#loading) resolve()
+         this.#loading.clear()
++        this.#clear()
+         this.#root.replaceChildren()
+         this.#left = null
+         this.#right = null
+@@ -198,6 +208,7 @@
+             this.#right.element.style.display = 'none'
+             this.#left.element.style.display = 'block'
+             this.#side = 'left'
++            this.#move()
+             return true
+         }
+     }
+@@ -207,6 +218,7 @@
+             this.#left.element.style.display = 'none'
+             this.#right.element.style.display = 'block'
+             this.#side = 'right'
++            this.#move()
+             return true
+         }
+     }
+@@ -294,10 +306,14 @@
+                     if (request === this.#request) frames.right = await load(right)
+                 }
+             } catch (error) {
++                frames.left?.src?.unload?.()
+                 if (request === this.#request) this.#pendingIndex = null
+                 throw error
+             }
+-            if (request !== this.#request) return
++            if (request !== this.#request) {
++                for (const frame of [frames.center, frames.left, frames.right]) frame?.src?.unload?.()
++                return
++            }
+             await this.#showSpread(frames, request)
+             if (request !== this.#request) return
+             this.#index = index
+@@ -348,7 +364,8 @@
+     getContents() {
+         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
+             doc: frame.contentDocument,
+-            // TODO: index, overlayer
++            index: [this.#left, this.#right, this.#center]
++                .find(x => x?.onZoom && x.iframe === frame)?.index,
+         }))
+     }
+     destroy() {
+@@ -356,6 +373,7 @@
+         this.#navigation++
+         for (const resolve of this.#loading) resolve()
+         this.#loading.clear()
++        this.#clear()
+         this.#observer.unobserve(this)
+     }
+ }

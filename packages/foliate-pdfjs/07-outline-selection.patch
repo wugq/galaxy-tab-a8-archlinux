@@ -1,0 +1,83 @@
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -278,6 +278,15 @@
+ 
+     const outline = await pdf.getOutline()
+     book.toc = outline?.map(makeTOCItem)
++    // The page alone cannot distinguish headings in the same spread.
++    const headings = new Map()
++    const remember = items => {
++        for (const item of items ?? []) {
++            headings.set(item.href, item)
++            remember(item.subitems)
++        }
++    }
++    remember(book.toc)
+ 
+     book.sections = Array.from({ length: pdf.numPages }, (_, i) => ({
+         id: i,
+@@ -304,7 +313,7 @@
+             : ['FitH', 'FitBH'].includes(mode?.name) ? [left, a]
+             : ['FitV', 'FitBV'].includes(mode?.name) ? [a, upper] : []
+         const [px, py] = viewport.convertToViewportPoint(x ?? left, y ?? upper)
+-        return { index, position: [px / viewport.width, py / viewport.height] }
++        return { index, tocItem: headings.get(href), position: [px / viewport.width, py / viewport.height] }
+     }
+     book.splitTOCHref = async href => [(await destination(href)).index ?? null, null]
+     book.getTOCFragment = doc => doc.documentElement
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -359,9 +359,9 @@
+             ? spread.left ?? spread.right : spread.right ?? spread.left)
+         return this.book.sections.indexOf(section)
+     }
+-    #reportLocation(reason) {
++    #reportLocation(reason, tocItem) {
+         this.dispatchEvent(new CustomEvent('relocate', { detail:
+-            { reason, range: null, index: this.index, fraction: 0, size: 1 } }))
++            { reason, tocItem, range: null, index: this.index, fraction: 0, size: 1 } }))
+     }
+     getSpreadOf(section) {
+         const spreads = this.#spreads
+@@ -372,7 +372,7 @@
+             if (center === section) return { index, side: 'center' }
+         }
+     }
+-    async goToSpread(index, side, reason) {
++    async goToSpread(index, side, reason, tocItem) {
+         if (index < 0 || index > this.#spreads.length - 1) return
+         const request = ++this.#request
+         this.#pendingIndex = index
+@@ -408,7 +408,7 @@
+             this.#render()
+         }
+         this.#pendingIndex = null
+-        this.#reportLocation(reason)
++        this.#reportLocation(reason, tocItem)
+         return true
+     }
+     async select(target) {
+@@ -423,7 +423,8 @@
+         const section = book.sections[resolved.index]
+         if (!section) return
+         const { index, side } = this.getSpreadOf(section)
+-        if (!await this.goToSpread(index, side) || !resolved.position) return
++        const shown = await this.goToSpread(index, side, undefined, resolved.tocItem)
++        if (!shown || !resolved.position) return
+         const frame = side === 'center' ? this.#center : side === 'left' ? this.#left : this.#right
+         const rect = frame.iframe.getBoundingClientRect()
+         const view = this.getBoundingClientRect()
+--- a/src/foliate-js/view.js
++++ b/src/foliate-js/view.js
+@@ -324,9 +324,9 @@
+     #emit(name, detail, cancelable) {
+         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
+     }
+-    #onRelocate({ reason, range, index, fraction, size }) {
++    #onRelocate({ reason, range, index, fraction, size, tocItem: heading }) {
+         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
+-        const tocItem = this.#tocProgress?.getProgress(index, range)
++        const tocItem = heading ?? this.#tocProgress?.getProgress(index, range)
+         const pageItem = this.#pageProgress?.getProgress(index, range)
+         const cfi = this.getCFI(index, range)
+         this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }

@@ -1,0 +1,167 @@
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -35,6 +35,11 @@
+     #observer = new ResizeObserver(() => this.#render())
+     #spreads
+     #index = -1
++    #request = 0
++    #pendingIndex
++    #lastRequestedIndex = -1
++    #loading = new Set()
++    #navigation = 0
+     defaultViewport
+     spread
+     #portrait = false
+@@ -88,7 +93,10 @@
+         this.#root.append(element)
+         if (!src) return { blank: true, element, iframe }
+         return new Promise(resolve => {
++            // Removing a pending iframe can suppress its load event.
++            this.#loading.add(resolve)
+             iframe.addEventListener('load', () => {
++                if (!this.#loading.delete(resolve)) return
+                 const doc = iframe.contentDocument
+                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
+                 const { width, height } = getViewport(doc, this.defaultViewport)
+@@ -159,18 +167,26 @@
+             transform(right)
+         }
+     }
+-    async #showSpread({ left, right, center, side }) {
++    async #showSpread({ left, right, center, side }, request) {
++        this.#side = null
++        this.#index = -1
++        for (const resolve of this.#loading) resolve()
++        this.#loading.clear()
+         this.#root.replaceChildren()
+         this.#left = null
+         this.#right = null
+         this.#center = null
+         if (center) {
+-            this.#center = await this.#createFrame(center)
++            const frame = await this.#createFrame(center)
++            if (request !== this.#request) return
++            this.#center = frame
+             this.#side = 'center'
+             this.#render()
+         } else {
+-            this.#left = await this.#createFrame(left)
+-            this.#right = await this.#createFrame(right)
++            const frames = await Promise.all([left, right].map(x => this.#createFrame(x)))
++            if (request !== this.#request) return
++            this.#left = frames[0]
++            this.#right = frames[1]
+             this.#side = this.#left.blank ? 'right'
+                 : this.#right.blank ? 'left' : side
+             this.#render()
+@@ -241,7 +257,8 @@
+     }
+     get index() {
+         const spread = this.#spreads[this.#index]
+-        const section = spread?.center ?? (this.side === 'left'
++        if (!spread) return -1
++        const section = spread?.center ?? (this.#portrait && this.#side === 'left'
+             ? spread.left ?? spread.right : spread.right ?? spread.left)
+         return this.book.sections.indexOf(section)
+     }
+@@ -260,26 +277,38 @@
+     }
+     async goToSpread(index, side, reason) {
+         if (index < 0 || index > this.#spreads.length - 1) return
+-        if (index === this.#index) {
+-            this.#render(side)
+-            return
+-        }
+-        this.#index = index
+-        const spread = this.#spreads[index]
+-        if (spread.center) {
+-            const index = this.book.sections.indexOf(spread.center)
+-            const src = await spread.center?.load?.()
+-            await this.#showSpread({ center: { index, src } })
++        const request = ++this.#request
++        this.#pendingIndex = index
++        this.#lastRequestedIndex = index
++        if (index !== this.#index) {
++            const { center, left, right } = this.#spreads[index]
++            const load = async section => ({
++                index: this.book.sections.indexOf(section),
++                src: await section?.load?.(),
++            })
++            const frames = { side }
++            try {
++                if (center) frames.center = await load(center)
++                else {
++                    frames.left = await load(left)
++                    if (request === this.#request) frames.right = await load(right)
++                }
++            } catch (error) {
++                if (request === this.#request) this.#pendingIndex = null
++                throw error
++            }
++            if (request !== this.#request) return
++            await this.#showSpread(frames, request)
++            if (request !== this.#request) return
++            this.#index = index
+         } else {
+-            const indexL = this.book.sections.indexOf(spread.left)
+-            const indexR = this.book.sections.indexOf(spread.right)
+-            const srcL = await spread.left?.load?.()
+-            const srcR = await spread.right?.load?.()
+-            const left = { index: indexL, src: srcL }
+-            const right = { index: indexR, src: srcR }
+-            await this.#showSpread({ left, right, side })
+-        }
++            if (!this.#center) this.#side = this.#left.blank ? 'right'
++                : this.#right.blank ? 'left' : side
++            this.#render()
++        }
++        this.#pendingIndex = null
+         this.#reportLocation(reason)
++        return true
+     }
+     async select(target) {
+         await this.goTo(target)
+@@ -287,21 +316,28 @@
+     }
+     async goTo(target) {
+         const { book } = this
++        const navigation = ++this.#navigation
+         const resolved = await target
++        if (navigation !== this.#navigation) return
+         const section = book.sections[resolved.index]
+         if (!section) return
+         const { index, side } = this.getSpreadOf(section)
+         await this.goToSpread(index, side)
+     }
++    get #pageTurnIndex() {
++        return this.#index < 0 ? this.#lastRequestedIndex : this.#index
++    }
+     async next() {
+-        const s = this.rtl ? this.#goLeft() : this.#goRight()
++        this.#navigation++
++        const s = this.#pendingIndex != null ? false : this.rtl ? this.#goLeft() : this.#goRight()
+         if (s) this.#reportLocation('page')
+-        else return this.goToSpread(this.#index + 1, this.rtl ? 'right' : 'left', 'page')
++        else return this.goToSpread((this.#pendingIndex ?? this.#pageTurnIndex) + 1, this.rtl ? 'right' : 'left', 'page')
+     }
+     async prev() {
+-        const s = this.rtl ? this.#goRight() : this.#goLeft()
++        this.#navigation++
++        const s = this.#pendingIndex != null ? false : this.rtl ? this.#goRight() : this.#goLeft()
+         if (s) this.#reportLocation('page')
+-        else return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
++        else return this.goToSpread((this.#pendingIndex ?? this.#pageTurnIndex) - 1, this.rtl ? 'left' : 'right', 'page')
+     }
+     getContents() {
+         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
+@@ -310,6 +346,10 @@
+         }))
+     }
+     destroy() {
++        this.#request++
++        this.#navigation++
++        for (const resolve of this.#loading) resolve()
++        this.#loading.clear()
+         this.#observer.unobserve(this)
+     }
+ }

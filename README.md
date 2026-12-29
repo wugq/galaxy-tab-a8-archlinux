@@ -22,6 +22,7 @@ The packaging and the defaults follow Nura.
 | `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/foliate-poppler` | E-book reader that draws PDF files with Poppler, not in the image |
+| `packages/foliate-pdfjs` | E-book reader that draws PDF files with PDF.js, not in the image |
 | `packages/plasma-keyboard-stroke` | Chinese stroke input for the touch keyboard, not in the image |
 | `tools/` | Build scripts and the package list of the image |
 

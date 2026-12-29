@@ -1,0 +1,66 @@
+# Maintainer: gta8-archlinux contributors
+
+pkgname=foliate-pdfjs
+pkgver=3.3.0
+pkgrel=2
+pkgdesc='E-book reader Foliate with zoomable PDF.js pages'
+arch=(any)
+url='https://johnfactotum.github.io/foliate/'
+license=(GPL-3.0-or-later)
+depends=(
+  dconf
+  gjs
+  gtk4
+  hicolor-icon-theme
+  libadwaita
+  webkitgtk-6.0
+)
+makedepends=(
+  glib2-devel
+  meson
+)
+optdepends=(
+  'localsearch: find books that were moved'
+  'speech-dispatcher: read books aloud'
+)
+provides=("foliate=$pkgver")
+conflicts=(foliate)
+options=(!debug)
+_archive=com.github.johnfactotum.Foliate-$pkgver
+source=(
+  "https://github.com/johnfactotum/foliate/releases/download/$pkgver/$_archive.tar.xz"
+  01-repeat-toc.patch
+  02-spread-navigation.patch
+  03-pdf-destinations.patch
+  04-bounded-pdf-rendering.patch
+  05-pdf-pinch.patch
+  06-slider-marks.patch
+  07-outline-selection.patch
+)
+sha256sums=(
+  09d0cc0a34426a2e57af25d67147dfe9b77ebf638a5a041b9f5c42499c4db672
+  cc9c57c36a15b0ce8695313b142e6ab3dac865e8bd018be263906c8fd9714ee0
+  464f9e94f42376fda3e3f73e5871d4a648e0d4513b4244e33715df058e4b97a8
+  844ca32ce9f15340339bb2e3c7cd64ce46ea4029d3e318f566cc1b2a1be92aa6
+  5031abd7503bc6c4392763c7d095ba292409f21470d90a977fe1e1cfb054a4b6
+  47a9725fa317330f0763e70bc6ad4c04ef73a8d11d73b0dac18715028a73e361
+  099727cd35894e763e0bba97086dc55d52cd4c78ec9fb0061a7c2ef0a0e7be1f
+  09a7dbcf4a6d940766105e08dbfb228c8b07966088f9e1b396ef60fef8146d30
+)
+
+prepare() {
+  local _patch
+  cd "$_archive"
+  for _patch in "${source[@]:1}"; do
+    patch -Np1 -i "../$_patch"
+  done
+}
+
+build() {
+  meson setup --prefix=/usr "$_archive" build
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+}

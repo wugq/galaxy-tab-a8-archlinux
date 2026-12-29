@@ -1,0 +1,60 @@
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -151,20 +151,28 @@
+         size: 1000,
+     }))
+     book.isExternal = uri => /^\w+:/i.test(uri)
++    const destination = async href => {
++        const parsed = JSON.parse(href)
++        const dest = typeof parsed === 'string' ? await pdf.getDestination(parsed) : parsed
++        if (dest?.[0] == null) return {}
++        const index = Number.isInteger(dest[0]) ? dest[0] : await pdf.getPageIndex(dest[0])
++        return { index, dest }
++    }
+     book.resolveHref = async href => {
+-        const parsed = JSON.parse(href)
+-        const dest = typeof parsed === 'string'
+-            ? await pdf.getDestination(parsed) : parsed
+-        const index = await pdf.getPageIndex(dest[0])
+-        return { index }
++        const { index, dest } = await destination(href)
++        if (index == null) return {}
++        const page = await pdf.getPage(index + 1)
++        const viewport = page.getViewport({ scale: 1 })
++        const [, mode, a, b, , top] = dest
++        const [left, , , upper] = page.view
++        const [x, y] = mode?.name === 'XYZ' ? [a, b]
++            : mode?.name === 'FitR' ? [a, top]
++            : ['FitH', 'FitBH'].includes(mode?.name) ? [left, a]
++            : ['FitV', 'FitBV'].includes(mode?.name) ? [a, upper] : []
++        const [px, py] = viewport.convertToViewportPoint(x ?? left, y ?? upper)
++        return { index, position: [px / viewport.width, py / viewport.height] }
+     }
+-    book.splitTOCHref = async href => {
+-        const parsed = JSON.parse(href)
+-        const dest = typeof parsed === 'string'
+-            ? await pdf.getDestination(parsed) : parsed
+-        const index = await pdf.getPageIndex(dest[0])
+-        return [index, null]
+-    }
++    book.splitTOCHref = async href => [(await destination(href)).index ?? null, null]
+     book.getTOCFragment = doc => doc.documentElement
+     book.getCover = async () => renderPage(await pdf.getPage(1), true)
+     book.destroy = () => pdf.destroy()
+--- a/src/foliate-js/fixed-layout.js
++++ b/src/foliate-js/fixed-layout.js
+@@ -322,7 +322,13 @@
+         const section = book.sections[resolved.index]
+         if (!section) return
+         const { index, side } = this.getSpreadOf(section)
+-        await this.goToSpread(index, side)
++        if (!await this.goToSpread(index, side) || !resolved.position) return
++        const frame = side === 'center' ? this.#center : side === 'left' ? this.#left : this.#right
++        const rect = frame.iframe.getBoundingClientRect()
++        const view = this.getBoundingClientRect()
++        const [x, y] = resolved.position
++        this.scrollTo(this.scrollLeft + rect.left - view.left + x * rect.width - 12,
++            this.scrollTop + rect.top - view.top + y * rect.height - 12)
+     }
+     get #pageTurnIndex() {
+         return this.#index < 0 ? this.#lastRequestedIndex : this.#index
