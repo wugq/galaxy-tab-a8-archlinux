@@ -35,8 +35,8 @@ This work is built on:
 - [Linux](https://www.kernel.org)
 - [Arch Linux ARM](https://archlinuxarm.org)
 - [KDE](https://kde.org)
-- [Nura](https://nura.eco)
-- [librehat's port to this tablet](https://github.com/librehat/gta8-sm-x200-linux)
+- [Nura](https://nura.eco), whose way of building and setting up a tablet we follow, and some of its files
+- [librehat's port to this tablet](https://github.com/librehat/gta8-sm-x200-linux) by Simeon Huang, the base of our hardware support
 - [EberhartLeberhart's port of the Xiaomi Redmi A5](https://github.com/EberhartLeberhart/Mainline-Linux-f-r-das-Xiaomi-Redmi-A5-serenity-), whose driver showed how the video decoder works
 - The rkvdec driver of Linux by Collabora, for a table of the video decoder
 - [Rockchip's kernel](https://github.com/rockchip-linux/kernel), for the register table of the rear camera
