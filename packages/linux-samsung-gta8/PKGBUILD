@@ -14,10 +14,9 @@ optdepends=('wireless-regdb: to set the correct wireless channels of your countr
 provides=(linux)
 options=(!strip !debug)
 
-_pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
 source=(
   "https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz"
-  "https://raw.githubusercontent.com/librehat/pmaports/$_pmaports/device/testing/linux-samsung-gta8/reloc.S"
+  reloc.S
   config
   # hardware support, ported from librehat's kernel
   0001-gta8-soc.patch
@@ -91,7 +90,7 @@ source=(
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
-  3f1b5f27fe33fb6b3def62f9604905e85c251b6d644638b4fc6b1eecc1143b01
+  81426513056780dd05ad00c1d8edabe2a6043e837e6be6a401bdd45fa76bc4c5
   520d5ee5c88cf38f4b5eaf7389f87925c29255bef08a51002d2097694d55d57d
   f07e8b93dffba3a0d274c0680cfaf4f0eaafed7b14da150e64770defca8962cd
   8a3cd36f99fe4bdbcef022fbe731fadd35bde7f10d97afe8d3164b140249535f

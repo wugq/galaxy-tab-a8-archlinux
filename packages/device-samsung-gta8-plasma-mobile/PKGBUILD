@@ -4,12 +4,12 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=8
+pkgver=9
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
 url='https://github.com/librehat/gta8-sm-x200-linux'
-license=(MIT CC0-1.0 GPL-2.0-only GPL-3.0-or-later)
+license=(MIT CC0-1.0 GPL-2.0-only)
 depends=(
   bluez-obex
   device-samsung-gta8
@@ -25,18 +25,18 @@ depends=(
 options=(!debug)
 
 _plasma=6.8.4
-_pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
-_url=https://raw.githubusercontent.com/librehat/pmaports/$_pmaports
 source=(
   LICENSE
   # Arch's plasma-mobile is built without it (INSTALL_SYSTEMD_SERVICE)
   "https://invent.kde.org/plasma/plasma-mobile/-/raw/v$_plasma/plasma-mobile.service"
-  "$_url/main/postmarketos-ui-plasma-mobile/kscreenlockerrc"
-  "$_url/device/testing/device-samsung-gta8/kwinoutputconfig.json"
-  "$_url/device/testing/device-samsung-gta8/powerdevilrc"
+  # postmarketOS, by way of Nura
+  kscreenlockerrc
+  # Nura
+  kwinoutputconfig.json
+  powerdevilrc
   org.kde.plasma.mobile.homescreen.folio.js
-  "$_url/main/postmarketos-base-ui-plasma/kdewallet.kwl"
-  "$_url/main/postmarketos-base-ui-plasma/kdewallet.salt"
+  kdewallet.kwl
+  kdewallet.salt
   80-device-samsung-gta8-plasma-mobile.preset
   gta8-geoclue.conf
   gta8-gnss-relay
@@ -48,14 +48,14 @@ source=(
   gta8-timezone.rules
 )
 sha256sums=(
-  0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
+  31327723d2e251799b8a4c656ae6fd62f858dc63b01d27542612b20fec6e68f3
   d3117e175f4c77ff49837dbd23986cc2bc81e0262104f18361f3ebafa22c9d7c
   feb44a8183d43385104eaa7307fbbc6c2b84be05571b711c5e6fc80bde6210c8
-  c82e94dee0fbca4811e1e15ecdd204f0464aac94ad3c64cedc39def47c4adfc4
+  5b5a9bed69c9ed03fdda9e7ec72f0049b2b116c5de55be51d0ddb048d3c9d6a0
   07bd419093b434951d5a2d8121998d63e1724370b73a46a77c47d5a1902f735f
   e1ea9aa9b2d1b1d62a06cacea68ccf31f20251e6095ac8b9203185e325925acd
-  c284837b4e7f1262a2844a2b52a98475a3f655192489fa01a70c3a6535ceda34
-  786e097683f48193c41ac14756e7cdaf0314acb97919c26838b7530d0996041f
+  e16fb092253e475af3886568a8e7cc3414e1272b80b1ce15d34e03aa789233fe
+  6f4847fbc0a8ea4ec5b70043c4efa7a24b47cee233ac37d5334d6e9b57855786
   c1281e284ddc730fb68159dacde189b249ed3f7067d64ff759d5edfff1551dc4
   1bf9c643b61673f9f9de1fe8d07ad772953e6835b06b9e7efb5ac1e4f46f4aa9
   d9957b95548a6ee8812602c2f12fe09b6daee7abbec35f7e8a1f4bfee7e8e007
@@ -67,14 +67,9 @@ sha256sums=(
   4567cb5607f320b015c6bac57b78bb119d27f45e9aba57e455480d7f0a170055
 )
 
-prepare() {
-  # KWin takes the touchscreen for a mouse and does not enter tablet mode, but the
-  # default is to rotate only in tablet mode.
-  sed -i 's/^\( *\)"connectorName"/\1"autoRotation": "Always",\n&/' kwinoutputconfig.json
-  grep -q autoRotation kwinoutputconfig.json
-}
-
 package() {
+  # kwinoutputconfig.json: KWin takes the touchscreen for a mouse and does not enter tablet
+  # mode, but the default of autoRotation is to rotate only in tablet mode.
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" plasma-mobile.service
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" \
     80-device-samsung-gta8-plasma-mobile.preset

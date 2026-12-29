@@ -27,7 +27,7 @@ No other step needs root.
 ## 1.3. Building the Images
 
 Run the commands in the top directory of the repository.
-The scripts download the Linux source, the Arch Linux packages, and the files of librehat.
+The scripts download the Linux source, the Arch Linux packages, and one file of KDE.
 
 1. Unpack the `AP` and `BL` files from the Samsung firmware package, and extract the firmware from them:
 

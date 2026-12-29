@@ -136,7 +136,7 @@ make_images() {
 
   # LK merges Samsung's overlay for this board from dtbo into our device tree.
   # An empty one with the same ID takes its place.
-  dtc -q -I dts -O dtb -o "$top/build/dtbo-noop.dtb" "$top/dl/dtbo-noop.dts"
+  dtc -q -I dts -O dtb -o "$top/build/dtbo-noop.dtb" "$top/tools/dtbo-noop.dts"
   mkdtboimg create "$out/dtbo.img" --page_size=2048 "$top/build/dtbo-noop.dtb" --id=0x1100
   avbtool add_hash_footer --image "$out/dtbo.img" --partition_name dtbo \
     --partition_size $((8 << 20)) --algorithm NONE
@@ -160,8 +160,6 @@ make_images() {
 mkdir -p "$top"/{build,dl}
 setup_qemu
 setup_keyring
-fetch dtbo-noop.dts 533cb2ebe62737728bd5ae53f78256cab1e3f65bfc681e18b6cd7916a2e1a666 \
-  https://raw.githubusercontent.com/librehat/gta8-sm-x200-linux/7703f863a5a9446dbdf0a2ae93979ea4a0ffbc3c/tools/dtbo-noop.dts
 rm -rf --one-file-system "$root"
 mount_root
 install_packages

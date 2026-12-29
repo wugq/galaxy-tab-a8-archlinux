@@ -1,11 +1,11 @@
 # Maintainer: wugq <wugq.dev@gmail.com>
 #
 # Everything of the Samsung Galaxy Tab A8 that is not specific to a desktop.
-# The Arch counterpart of Nura's package of this name; what can be used
-# unchanged is fetched from there.
+# The Arch counterpart of Nura's package of this name. The files for the GPU, Bluetooth, and
+# audio (*.rules, sprd-bt*, ucm-*) come from there.
 
 pkgname=device-samsung-gta8
-pkgver=9
+pkgver=10
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -31,14 +31,12 @@ depends=(
 backup=(etc/machine-info etc/samsung-gta8/boot.conf)
 options=(!strip !debug)
 
-_pmaports=2189b6ae668cd13a111b8cda31b2aabba3969cc3
-_url=https://raw.githubusercontent.com/librehat/pmaports/$_pmaports/device/testing/$pkgname
 source=(
-  "$_url/99-samsung-gta8-gpu-devfreq.rules"
-  "$_url/sprd-bt-attach.c"
-  "$_url/sprd-bt.service"
-  "$_url/ucm-HiFi.conf"
-  "$_url/ucm-samsung-gta8.conf"
+  99-samsung-gta8-gpu-devfreq.rules
+  sprd-bt-attach.c
+  sprd-bt.service
+  ucm-HiFi.conf
+  ucm-samsung-gta8.conf
   LICENSE
   10-gta8-sshd.conf
   50-gta8-networkmanager.conf
@@ -69,7 +67,7 @@ sha256sums=(
   169b1ca79a3406d418716fa03f856a7e494fa4bf935dede2870379b847830ea6
   780691f42cf32415740d4d3d44164422940790d3334b4268b2de39aa46f75559
   9a216442bc0f1862a7a3da4509fd4c2616829eea3e7457e37dcf21475f189d34
-  0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
+  31327723d2e251799b8a4c656ae6fd62f858dc63b01d27542612b20fec6e68f3
   72204a6a447f3aeef4d63f8e4bfb7b2be5c59f706f39e5fe62efb9bce89b0121
   dcc017a7cc1ac1174b99d1896f5c6a0670c84d84b04c27cf8c545d7e3cae3190
   63b0f454d8f543e807a206c343e45a1ecfda3972086031d5ee9cdf523648d0df
