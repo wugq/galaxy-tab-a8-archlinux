@@ -25,7 +25,6 @@ The packaging and the defaults follow Nura.
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/gta8-cameratest` | Test program for the cameras, not in the image |
 | `packages/foliate-pdfjs` | E-book reader Foliate with touch selection, and scrolling and highlights in PDF files, not in the image |
-| `packages/foliate-poppler` | E-book reader that draws PDF files with Poppler, not in the image |
 | `packages/plasma-keyboard-stroke` | Chinese stroke input for the touch keyboard, not in the image |
 | `tools/` | Build scripts and the package list of the image |
 
@@ -43,6 +42,9 @@ This work is built on:
 - [Rockchip's kernel](https://github.com/rockchip-linux/kernel), for the register table of the rear camera
 - [asahi-va-driver](https://github.com/AsahiLinux/asahi-va-driver) by Ondrej Jirman, the base of the VA-API driver
 - [libcamera](https://libcamera.org), and the authors of the work that our patches port to it: Milan Zamazal and Simeon Huang for the autofocus, Marco Ziliani for the power of the lens, Laurent Pinchart for the white balance, and Robert Mader for the limit of the picture size
+- [Foliate](https://johnfactotum.github.io/foliate/) by John Factotum, the e-book reader
+- [Rime](https://rime.im), for the tables of the Chinese stroke input: [rime-stroke](https://github.com/rime/rime-stroke) and [rime-pinyin-simp](https://github.com/rime/rime-pinyin-simp)
+- The [International GNSS Service](https://igs.org) and the BKG in Germany, for the satellite orbits of the GNSS assistance
 
 The AI agents Claude, Codex, and Grok took part in it.
 
@@ -56,6 +58,6 @@ The patches have the licenses of the software that they change:
 | `packages/linux-samsung-gta8` | GPL-2.0 |
 | `packages/libva-driver-samsung-gta8` | GPL-3.0 or later, see its [COPYING](packages/libva-driver-samsung-gta8/COPYING) |
 | `packages/libcamera` | LGPL-2.1 or later |
-| `packages/foliate-pdfjs`, `packages/foliate-poppler` | GPL-3.0 or later |
+| `packages/foliate-pdfjs` | GPL-3.0 or later |
 
 The motion sensor's data in `packages/firmware-samsung-gta8` is from Bosch Sensortec, under the [BSD-3-Clause license](packages/firmware-samsung-gta8/LICENSE.Bosch).
