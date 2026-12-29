@@ -15,6 +15,7 @@ Read this chapter to learn:
 - An x86-64 computer with Arch Linux, an Internet connection, and 30 GB of free space.
 - A normal user account with a range in `/etc/subuid` and `/etc/subgid`.
 - The Samsung firmware package (stock ROM) of the SM-X200, a ZIP file of about 5 GB.
+  Use the version that is installed on the tablet.
 
 Install the tools:
 
@@ -40,7 +41,8 @@ The scripts download the Linux source, the Arch Linux packages, and one file of 
    The `AP` file contains the system of the ROM, and the `BL` file contains the firmware that starts before it.
    A `.tar.md5` file is a tar archive with its checksum at the end.
 
-2. Select the device tree for the [motion sensor](hardware/motion-sensor.md) of the tablet in `local.conf`:
+2. If the tablet has the Bosch BMI220 as its [motion sensor](hardware/motion-sensor.md), create the file `local.conf` with this line.
+   Otherwise, skip this step:
 
    ```
    GTA8_DTB=ums512-samsung-gta8-bmi220.dtb
@@ -55,14 +57,18 @@ The scripts download the Linux source, the Arch Linux packages, and one file of 
    If the sensor is unknown, use the default.
    If the screen does not rotate after the installation, select the other one, see [Boot Settings](02-installing.md#210-boot-settings).
 
-3. Build the packages and the images:
+3. Build the packages of the image, and the images:
 
    ```
-   % tools/build-packages.sh
+   % tools/build-packages.sh firmware-samsung-gta8 linux-samsung-gta8 device-samsung-gta8 device-samsung-gta8-plasma-mobile
    % tools/build-image.sh
    ```
 
 When both commands succeed, `out/` contains `boot.img`, `dtbo.img`, `rootfs.img`, and `SHA256SUMS`.
+
+The other packages in `packages/` are optional.
+Give their names to `tools/build-packages.sh` to build them.
+`foliate-pdfjs` needs `glib2-devel`, `gjs`, `gtk4`, `libadwaita`, and `webkitgtk-6.0` on the computer.
 
 ## 1.4. Settings
 

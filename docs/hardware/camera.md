@@ -24,9 +24,10 @@ Applications need the packages `libcamera` and `libcamera-ipa` of this repositor
 They replace those of Arch Linux ARM and add the camera interface, the image sensors, and autofocus.
 A newer version from Arch Linux ARM replaces them during an update, and the cameras then do not work in applications.
 
-The results below come from test packages with the same patches.
+With test packages that have the same patches, a camera application showed the pictures of both cameras upright.
+The results below also come from these packages.
 With the packages of this repository, both cameras deliver 1280x960 at 30 frames per second.
-The front camera was tested with its test pattern.
+The front camera was tested with these packages only with its test pattern.
 
 The kernel package contains the drivers.
 The measurements come from a test kernel with patches 0042 to 0056:

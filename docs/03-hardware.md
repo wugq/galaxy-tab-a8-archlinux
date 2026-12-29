@@ -10,7 +10,7 @@ The states are:
 | --- | --- |
 | Works | Used on a tablet running Arch Linux |
 | Untested | Support is present, the function is not tested |
-| Unsupported | No working driver |
+| Unsupported | No working driver, or turned off because it does not work |
 
 Samsung uses parts from several vendors in this model.
 The tables name the parts of the tested tablet.

@@ -43,7 +43,6 @@ Most results come from a test kernel with the same driver:
   The driver writes them again.
 - The hardware keeps the order counts of the pictures in its own data.
   With counts relative to the current picture, it stops at some B pictures.
-
 - At 60 pictures per second, the GPU is the limit.
   It runs at its highest rate and is busy for about 70 % of the time, because Firefox and the desktop each draw every picture.
 

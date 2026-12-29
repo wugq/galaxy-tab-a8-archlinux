@@ -11,6 +11,7 @@ Read this chapter to learn:
 - How to log in and change the default password.
 - How to connect over USB and Wi-Fi.
 - How to update the system and the kernel.
+- How to go back to Android.
 
 > [!WARNING]
 > Unlocking the bootloader and writing the images each erase all files on the tablet.
@@ -18,10 +19,10 @@ Read this chapter to learn:
 
 ## 2.2. Requirements
 
-- An SM-X200.
+- An SM-X200. The LTE model SM-X205 is not tested.
 - The images, see [Building](01-building.md).
 - [Heimdall](https://git.sr.ht/~grimler/Heimdall) 2.2.2 on the computer, and a USB cable.
-- The Samsung firmware package of the tablet, to go back to Android.
+- The Samsung firmware package of the tablet, to go back to Android, see [Going Back to Android](#212-going-back-to-android).
 
 ## 2.3. Unlocking the Bootloader
 
@@ -117,7 +118,7 @@ Password logins work only at this address.
 Logins at the Wi-Fi address need a key.
 A Wi-Fi network with the same addresses can bypass this rule, so change the default password.
 
-Install it over USB:
+Install the key of the computer over USB:
 
 ```
 % ssh-copy-id user@172.16.42.1
@@ -143,8 +144,8 @@ The image contains only English and no manual pages.
 `NoExtract` in `/etc/pacman.conf` lists the files that pacman(8) skips.
 After a change of the list, reinstall the packages that contain the files.
 
-The packages of this repository are not on a server.
-Copy the new version from `build/repo/` on the computer to the tablet:
+The packages of this repository are not on a server, including those that are not in the image.
+Copy a package from `build/repo/` on the computer to the tablet:
 
 ```
 % scp build/repo/linux-samsung-gta8-VERSION-aarch64.pkg.tar.zst user@172.16.42.1:
@@ -189,3 +190,32 @@ This keeps all files:
 
 If the root file system is damaged, write all images again as shown in [Writing the Images](#25-writing-the-images).
 This erases all files.
+
+## 2.12. Going Back to Android
+
+> [!NOTE]
+> This is not tested on our tablet.
+
+The installation changes only `boot`, `dtbo`, and `userdata`.
+Android needs its own `boot` and `dtbo` again, and an empty `userdata`.
+Use the Samsung firmware package of the version that was installed on the tablet.
+This erases all files.
+
+1. Extract the images from the `AP` file:
+
+   ```
+   % mkdir android
+   % tar -xf AP_*.tar.md5 -C android --wildcards 'boot.img*' 'dtbo.img*'
+   ```
+
+   If the names end in `.lz4`, unpack the files with lz4(1).
+
+2. Write them in Download Mode:
+
+   ```
+   % heimdall flash --wait --boot android/boot.img --dtbo android/dtbo.img
+   ```
+
+3. Start the recovery system of Android, and select **Wipe data/factory reset**.
+
+Do not lock the bootloader before Android starts.

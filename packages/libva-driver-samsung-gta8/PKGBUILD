@@ -5,7 +5,7 @@
 
 pkgname=libva-driver-samsung-gta8
 pkgver=0.1
-pkgrel=1
+pkgrel=2
 pkgdesc='VA-API driver for the video decoder of the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://github.com/AsahiLinux/asahi-va-driver'
@@ -32,7 +32,7 @@ source=(
 )
 sha256sums=(
   9e11193d340a2af121cebcc7d8e255f8a2892762a31aee99d9d5e27e4ec84941
-  448f8b18a84ff76a78e1a31c328641663a9fb6b38f361259374d41cf7023cc97
+  09fb98d4ff6755deafbf8694650fa4d09c59b04a02c5b8b064b71bcdb046f483
   a1f813f8fedd3aa14ab3c6ecaa2df985107cf3c6d48222be0ab36024eca88225
 )
 

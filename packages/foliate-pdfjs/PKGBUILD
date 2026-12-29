@@ -2,11 +2,13 @@
 
 pkgname=foliate-pdfjs
 pkgver=3.3.0
-pkgrel=4
+pkgrel=5
 pkgdesc='E-book reader Foliate with zoomable PDF.js pages'
 arch=(any)
 url='https://johnfactotum.github.io/foliate/'
-license=(GPL-3.0-or-later)
+# foliate-js and fflate: MIT; zip.js, the CMaps and the Foxit fonts: BSD-3-Clause; PDF.js:
+# Apache-2.0; the Liberation fonts: OFL-1.1
+license=('GPL-3.0-or-later AND MIT AND BSD-3-Clause AND Apache-2.0 AND OFL-1.1')
 depends=(
   dconf
   gjs
@@ -45,6 +47,8 @@ source=(
   14-lookup.patch
   15-selection-menu.patch
   16-highlight-menu.patch
+  LICENSE.fflate
+  LICENSE.zip.js
 )
 sha256sums=(
   09d0cc0a34426a2e57af25d67147dfe9b77ebf638a5a041b9f5c42499c4db672
@@ -64,13 +68,15 @@ sha256sums=(
   548414c123e4352908aa2bcdd4748a9aa8a4bfbee69526a0ba987d18bc23cb2a
   29197a2324819bbe2e70564f7125fc462d563cf162340ea9330999b7a679cabe
   bce628b4441edaac2829dbfc8a5fa5e2bcd07169baa4dbec62f4e9df41c4539d
+  805f6cb28bb8b6d3a0badd83c93bccd9671fa01a3b4b92b7042b0743325ac243
+  1b7ebc8d7889ed25491484ab2b102370742ca6c0b26650a0c62cc2269b579b84
 )
 
 prepare() {
   local _patch
   cd "$_archive"
-  for _patch in "${source[@]:1}"; do
-    patch -Np1 -i "../$_patch"
+  for _patch in ../*.patch; do
+    patch -Np1 -i "$_patch"
   done
 }
 
@@ -80,5 +86,11 @@ build() {
 }
 
 package() {
+  local _js=$_archive/src/foliate-js
   meson install -C build --destdir "$pkgdir"
+  install -Dm644 "$_js/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.foliate-js"
+  install -Dm644 "$_js/vendor/pdfjs/cmaps/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.cmaps"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE.fflate LICENSE.zip.js \
+    "$_js"/vendor/pdfjs/standard_fonts/LICENSE_{FOXIT,LIBERATION}
 }

@@ -7,6 +7,12 @@
 /firmware/*
 !/firmware/README.md
 
+# unpacked firmware package of Samsung
+/AP_*
+/BL_*
+/*.zip
+/android/
+
 # local settings of the builder
 /local.conf
 

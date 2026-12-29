@@ -59,6 +59,8 @@ def main():
 
     print(".pragma library")
     print("// Generated from rime-stroke (LGPL-3.0) and rime-pinyin-simp (Apache-2.0).")
+    print("// rime-stroke: by Kunki Chou, \u56db\u5b63\u7684\u98a8, \u96ea\u9f4b, and \u5b8b\u5929, with data of CNS11643.")
+    print("// rime-pinyin-simp: by Gong Chen, from the Android Pinyin IME.")
     print(f"const common = {common};")
     print(f'const table = "{table}";')
 

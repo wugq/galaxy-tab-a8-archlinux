@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=8
+pkgrel=9
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'

@@ -6,7 +6,7 @@
 
 pkgname=plasma-keyboard-stroke
 pkgver=1
-pkgrel=1
+pkgrel=2
 pkgdesc='Chinese stroke input for the Plasma touch keyboard'
 arch=(any)
 url='https://github.com/librehat/gta8-sm-x200-linux'
@@ -35,7 +35,7 @@ sha256sums=(
   e897ed2e3d1da8d6e6a347310165374bebf36b9710afd789f5e31abb4da0fe76
   e341598343a0f0f2035bb1aafc34a7f3bb7887deeecb3f60796262aaa2983e6b
   f3a78424fd966c3d19eb51f2ca32f6f2dfc899ffc46bd13ef3ab76bae77e3556
-  0d8d250722311c26fd2cea2ecded090e49116ac59f52ff9cf3d22dd7c0b19629
+  7a4159b2b4470d502b51feb5979a46c3ee81b22999ab50167e7ceaa7a17cb429
   01d36c5035b91612a63b3bd7b06208af49c68ba9652b8744e8088b590b9eda0a
   c5c85a637bcc0d46bc8b6de5c77d677f6a9fa166f52cd854d457a42312b36b4d
   6a38dc4c29eed523a3760b20b7716c9a85d515ce35d4060b2415d22b5abc22fd
