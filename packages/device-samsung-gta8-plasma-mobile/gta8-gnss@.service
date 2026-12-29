@@ -3,7 +3,7 @@ Description=NMEA data of the GNSS receiver
 CollectMode=inactive-or-failed
 
 [Service]
-ExecStart=/usr/bin/cat
+ExecStart=/usr/lib/gta8-gnss-relay
 StandardInput=file:/dev/gnss0
 StandardOutput=socket
 StandardError=journal

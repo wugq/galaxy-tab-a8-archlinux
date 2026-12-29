@@ -5,7 +5,7 @@ After=gta8-gpstest-pause.service
 CollectMode=inactive-or-failed
 
 [Service]
-ExecStart=/usr/lib/gta8-gpstest/relay
+ExecStart=/usr/lib/gta8-gnss-relay
 StandardInput=file:/dev/gnss0
 StandardOutput=socket
 # The kernel can be one without the trace

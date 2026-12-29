@@ -3,14 +3,14 @@
 # A test program, which is not a part of the image.
 
 pkgname=gta8-gpstest
-pkgver=3
-pkgrel=2
+pkgver=4
+pkgrel=1
 pkgdesc='Window with the messages and satellites of the GNSS receiver of the Samsung Galaxy Tab A8'
 arch=(any)
 url='https://github.com/librehat/gta8-sm-x200-linux'
 license=(GPL-2.0-only)
 depends=(
-  device-samsung-gta8-plasma-mobile
+  'device-samsung-gta8-plasma-mobile>=8'
   python
   qt6-declarative
 )
@@ -22,21 +22,18 @@ source=(
   gta8-gpstest.desktop
   gta8-gpstest.socket
   gta8-gpstest@.service
-  relay
 )
 sha256sums=(
   c8864944c866f08a42ff178bb796457346d43a642ce586029851e99ff7299e9c
-  ba1c4fee345b6130ceeb44339e87edfec9639ba31225955d548a048ed84efd63
+  efb46a4da311f4bf32846e0fbbc6969512cb912e7fc509fc12b037554e43745e
   51911b08431bb850ecc0d7954e522740a6f9720996eb4589ea60d0019106502d
   2aac5dccb8ac64e711b762a254ebb497b8b6dc6a89b059aab1d287870ba3b860
   52fe4b1792303ecea15f057cb52b7636787b7fd9b3a9c8a8ad3ccf88384168bc
-  15a876a62684664d41f9c4bcec71dfa29dcfd7d75fac8d988b94751446e94638
-  d9957b95548a6ee8812602c2f12fe09b6daee7abbec35f7e8a1f4bfee7e8e007
+  73b0ad3fe932ca1c6d5e044a0f9efbd47429483734d6bbe108b19e3a5954e164
 )
 
 package() {
   install -Dm755 -t "$pkgdir/usr/bin" gta8-gpstest
-  install -Dm755 -t "$pkgdir/usr/lib/gta8-gpstest" relay
   install -Dm644 -t "$pkgdir/usr/lib/gta8-gpstest" GpsTest.qml
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
     gta8-gpstest-pause.service gta8-gpstest.socket gta8-gpstest@.service

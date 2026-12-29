@@ -69,6 +69,7 @@ class Receiver:
         self.data = {"quality": 0, "used": 0, "mode": 1}
         self.satellites, self.used = {}, {}
         self.first_fix = self.last = None
+        self.fixed = self.placed = float("-inf")
         self.lines = deque(maxlen=100)
         self.steps, self.log = deque(maxlen=200), deque(maxlen=200)
         self.frames = {"nmea": 0, "log": 0, "other": 0}
@@ -151,9 +152,13 @@ class Receiver:
             data["quality"] = number(part[6], int) or 0
             data["used"] = number(part[7], int) or 0
             data["altitude"] = number(part[9])
-            if data["quality"] and self.first_fix is None:
-                self.first_fix = self.seconds()
+            if data["quality"]:
+                self.fixed = now
+                if self.first_fix is None:
+                    self.first_fix = self.seconds()
         elif name == "RMC" and len(part) > 9:
+            if part[2] == "A":
+                self.placed = now
             data["latitude"] = degrees(part[3], part[4])
             data["longitude"] = degrees(part[5], part[6])
             data["course"] = number(part[8])
@@ -180,7 +185,8 @@ class Receiver:
         rows.sort(key=lambda r: (-r["signal"], r["name"]))
         # A satellite without a signal is only in the orbit data
         received = sum(1 for r in rows if r["signal"])
-        fix = self.data["quality"] > 0
+        # Other sentences can go on after the last position
+        fix = self.data["quality"] > 0 and now - min(self.fixed, self.placed) <= 5
         # 127 and an invalid position mean "unknown"
         data = {k: v for k, v in self.data.items() if fix or k in ("quality", "used", "utc")}
         return {

@@ -64,6 +64,7 @@ The receiver runs only while `/dev/gnss0` is open.
 The location service GeoClue does not open the device.
 It connects to the socket `/run/gta8-gnss.sock` while an application asks for the position.
 systemd(1) then starts `gta8-gnss@.service`, which copies the data from the device to the socket.
+The service ends with the connection, also while the receiver sends nothing.
 Only the user `geoclue` has access to the socket, so that applications have to ask GeoClue for the position.
 
 ## Firmware
@@ -348,6 +349,8 @@ It works for GeoClue and for the [test program](#test-program).
 - The approximate position does not leave the tablet.
 - The receiver does not wait for the download.
   Without a connection, PMSYS gets the time, the approximate position, and older orbits that are still valid, for up to 2 hours.
+- All assistance needs a clock that was synchronized since the start of the tablet.
+  After a start without a network, PMSYS gets no assistance, and the receiver works without it.
 
 ### Interface
 
