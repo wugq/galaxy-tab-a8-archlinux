@@ -10,6 +10,8 @@ const MAX_PAGES = 12
 // Pixels in the image of a page, and in that of a part. A part is as large as the view
 // and a margin, whatever the zoom is, so this limits the memory.
 const MAX_PIXELS = 6e6
+// In the image that is seen while a part is drawn: small, because the part waits for it.
+const BASE_PIXELS = 1.5e6
 // parts begin and end at multiples of this, to be found in the cache of the helper
 const GRID = 128
 // wait until the fingers rest
@@ -204,25 +206,23 @@ class Renderer {
         }
         if (!views.length) return
         views.sort((a, b) => b.visible - a.visible)
-        // `devicePixelRatio` contains the zoom of the web view, but not that of a pinch.
-        // The result is an integer, in pixels per 1000 points: it is a part of the URL.
-        const zoom = devicePixelRatio * globalThis.visualViewport.scale
-        const getScale = view => Math.ceil(view.scale * zoom * 1000)
-        const getMaxScale = view =>
-            Math.floor(Math.sqrt(MAX_PIXELS / (view.width * view.height)) * 1000)
+        // `devicePixelRatio` of WebKitGTK contains the zoom of the web view and that of a
+        // pinch. The result is an integer, in pixels per 1000 points: it is a part of the URL.
+        const getScale = view => Math.ceil(view.scale * devicePixelRatio * 1000)
+        const getMaxScale = (view, pixels) =>
+            Math.floor(Math.sqrt(pixels / (view.width * view.height)) * 1000)
 
         const jobs = []
         let isWhole = true
         for (const view of views) {
-            const scale = getScale(view), max = getMaxScale(view)
+            const scale = getScale(view), max = getMaxScale(view, MAX_PIXELS)
             if (scale <= max) {
                 this.#removePart(view)
                 if (view.drawn !== scale) jobs.push(this.#drawPage(view, scale))
                 continue
             }
             isWhole = false
-            // this image is seen only until the part is ready, so any will do
-            if (!view.drawn) jobs.push(this.#drawPage(view, max))
+            if (!view.drawn) jobs.push(this.#drawPage(view, getMaxScale(view, BASE_PIXELS)))
             if (view.visible) this.#drawPart(view, scale)
             else this.#removePart(view)
         }
@@ -279,15 +279,14 @@ class Renderer {
     // the visible part of a page, in pixels
     #findPart(view, scale) {
         const frame = view.doc.defaultView.frameElement.getBoundingClientRect()
-        const viewport = globalThis.visualViewport
+        // The coordinates are those of the visible area, also after a pinch: WebKitGTK does
+        // not have a layout viewport of its own, so do not add `visualViewport.offsetLeft`.
         const ratio = scale / 1000 / view.scale
         const width = view.width * scale / 1000, height = view.height * scale / 1000
-        const left = Math.max(0, (viewport.offsetLeft - frame.left) * ratio)
-        const top = Math.max(0, (viewport.offsetTop - frame.top) * ratio)
-        const right = Math.min(width,
-            (viewport.offsetLeft + viewport.width - frame.left) * ratio)
-        const bottom = Math.min(height,
-            (viewport.offsetTop + viewport.height - frame.top) * ratio)
+        const left = Math.max(0, -frame.left * ratio)
+        const top = Math.max(0, -frame.top * ratio)
+        const right = Math.min(width, (innerWidth - frame.left) * ratio)
+        const bottom = Math.min(height, (innerHeight - frame.top) * ratio)
         if (right <= left || bottom <= top) return null
         const addMargin = margin => {
             const dx = (right - left) * margin, dy = (bottom - top) * margin
@@ -403,14 +402,28 @@ export const makePDF = async () => {
     const makeTOCItem = ({ label, href, subitems }) => ({
         label, href, subitems: subitems?.length ? subitems.map(makeTOCItem) : null,
     })
-    const getIndex = href => parseInt(/^#page=(\d+)$/.exec(href)?.[1]) - 1
+    // `#page=<number>`, and the position in points if there is one: `&top=<y>&left=<x>`
+    const getIndex = href => parseInt(/^#page=(\d+)/.exec(href)?.[1]) - 1
+    const getAnchor = href => {
+        const [, top, left] = /&top=(-?\d+)&left=(-?\d+)/.exec(href) ?? []
+        return top == null ? null : doc => ({
+            isPosition: true,
+            getBoundingClientRect: () => {
+                const layer = doc.getElementById('layer')
+                const { width } = layer.getBoundingClientRect()
+                const scale = width / layer.offsetWidth
+                // the top comes from the bottom of the page
+                return new DOMRect(left * scale, (layer.offsetHeight - top) * scale, 1, 1)
+            },
+        })
+    }
     return {
         rendition: { layout: 'pre-paginated' },
         metadata: getMetadata(info),
         toc: info.toc.length ? info.toc.map(makeTOCItem) : null,
         sections,
         isExternal: uri => /^\w+:/i.test(uri),
-        resolveHref: href => ({ index: getIndex(href) }),
+        resolveHref: href => ({ index: getIndex(href), anchor: getAnchor(href) }),
         splitTOCHref: href => [href ? getIndex(href) : null, null],
         getTOCFragment: doc => doc.documentElement,
         getCover: async () => {

@@ -235,8 +235,8 @@ class Document:
             ctypes.CDLL(None).malloc_trim(0)
             self.open()
 
-    def find_page(self, action):
-        """Return the index of the page that an action goes to, or None."""
+    def find_dest(self, action):
+        """Return the destination that an action goes to, or None."""
         if action.any.type != Poppler.ActionType.GOTO_DEST:
             return None
         dest = action.goto_dest.dest
@@ -244,7 +244,7 @@ class Document:
             dest = self.document.find_dest(dest.named_dest)
         if not dest or not 1 <= dest.page_num <= self.pages:
             return None
-        return dest.page_num - 1
+        return dest
 
     def find_href(self, action):
         try:
@@ -254,9 +254,15 @@ class Document:
             return None
 
     def find_target(self, action):
-        page = self.find_page(action)
-        if page is not None:
-            return f"#page={page + 1}"
+        dest = self.find_dest(action)
+        if dest:
+            href = f"#page={dest.page_num}"
+            # These are bit fields. PyGObject returns all of them as the first one.
+            has_left = dest.change_left & 1
+            has_top = dest.change_top or dest.change_left & 2
+            if has_top and math.isfinite(dest.top) and math.isfinite(dest.left):
+                href += f"&top={dest.top:.0f}&left={dest.left if has_left else 0:.0f}"
+            return href
         if action.any.type == Poppler.ActionType.URI:
             uri = action.uri.uri or ""
             # The other schemes start programs or open local files.

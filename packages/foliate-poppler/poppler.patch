@@ -53,7 +53,20 @@
          this.#webView.loadURI('foliate:///reader/reader.html')
              .catch(e => console.error(e))
      }
-@@ -1003,6 +1007,7 @@
+@@ -797,8 +801,10 @@
+         else await this._view.next()
+     }
+     #onRelocate(payload) {
+-        const { section, location, tocItem, cfi } = payload
+-        this._toc_view.setCurrent(tocItem?.id)
++        const { section, location, tocItem, cfi, shown } = payload
++        // the addresses in PDF files, see `foliate-js/pdf.js`
++        this._toc_view.setCurrent(tocItem?.id, href =>
++            shown?.includes(parseInt(/^#page=(\d+)/.exec(href)?.[1]) - 1))
+         this._search_view.index = section.current
+         this._navbar.update(payload)
+         this._bookmark_view.update(payload)
+@@ -1003,6 +1009,7 @@
          importAnnotations(this.root, this.#data)
      }
      vfunc_unroot() {
@@ -103,18 +116,25 @@
          this.storage.set('bookmarks', this.bookmarks.export())
 --- a/src/foliate-js/fixed-layout.js
 +++ b/src/foliate-js/fixed-layout.js
-@@ -30,7 +30,7 @@
+@@ -29,8 +29,11 @@
+     return { width: 1000, height: 2000 }
  }
  
++// between the corner of the view and a position that was gone to
++const MARGIN = 24
++
  export class FixedLayout extends HTMLElement {
 -    static observedAttributes = ['zoom']
 +    static observedAttributes = ['zoom', 'scale-factor']
      #root = this.attachShadow({ mode: 'closed' })
      #observer = new ResizeObserver(() => this.#render())
      #spreads
-@@ -43,6 +43,10 @@
+@@ -42,7 +45,13 @@
+     #right
      #center
      #side
++    // of the page that was asked for last, while it is loading
++    #wantedSide
      #zoom
 +    // the zoom of the web view, for frames that scale themselves
 +    #scaleFactor = 1
@@ -123,7 +143,7 @@
      constructor() {
          super()
  
-@@ -58,6 +62,9 @@
+@@ -58,6 +67,9 @@
          }`)
  
          this.#observer.observe(this)
@@ -133,7 +153,7 @@
      }
      attributeChangedCallback(name, _, value) {
          switch (name) {
-@@ -66,12 +73,17 @@
+@@ -66,12 +78,17 @@
                      ? parseFloat(value) : value
                  this.#render()
                  break
@@ -151,7 +171,7 @@
          const element = document.createElement('div')
          const iframe = document.createElement('iframe')
          element.append(iframe)
-@@ -91,19 +103,20 @@
+@@ -91,19 +108,20 @@
              iframe.addEventListener('load', () => {
                  const doc = iframe.contentDocument
                  this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
@@ -175,7 +195,7 @@
          const left = this.#left ?? {}
          const right = this.#center ?? this.#right
          const target = side === 'left' ? left : right
-@@ -114,7 +127,7 @@
+@@ -114,7 +132,7 @@
          const blankWidth = left.width ?? right.width
          const blankHeight = left.height ?? right.height
  
@@ -184,7 +204,7 @@
              ? this.#zoom
              : this.#zoom === 'fit-width' ? (portrait || this.#center
                  ? width / (target.width ?? blankWidth)
-@@ -129,6 +142,14 @@
+@@ -129,6 +147,14 @@
                          left.height ?? blankHeight,
                          right.height ?? blankHeight)))
  
@@ -199,7 +219,7 @@
          const transform = frame => {
              let { element, iframe, width, height, blank, onZoom } = frame
              if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
-@@ -147,7 +168,9 @@
+@@ -147,7 +173,9 @@
                  display: 'block',
                  flexShrink: '0',
                  marginBlock: 'auto',
@@ -209,10 +229,11 @@
              if (portrait && frame !== target) {
                  element.style.display = 'none'
              }
-@@ -159,28 +182,77 @@
+@@ -159,28 +187,77 @@
              transform(right)
          }
      }
+-    async #showSpread({ left, right, center, side }) {
 +    // only for frames that scale themselves: a transformed frame has other coordinates
 +    #createOverlayer(frame) {
 +        if (!frame.onZoom) return
@@ -246,7 +267,7 @@
 +            else this.prev()
 +        })
 +    }
-     async #showSpread({ left, right, center, side }) {
++    async #showSpread({ left, right, center }) {
 +        const turn = this.#turn
          this.#root.replaceChildren()
          this.#left = null
@@ -270,7 +291,8 @@
 +            this.#left = leftFrame
 +            this.#right = rightFrame
              this.#side = this.#left.blank ? 'right'
-                 : this.#right.blank ? 'left' : side
+-                : this.#right.blank ? 'left' : side
++                : this.#right.blank ? 'left' : this.#wantedSide
              this.#render()
 +            this.#createOverlayer(leftFrame)
 +            this.#createOverlayer(rightFrame)
@@ -290,7 +312,7 @@
              this.#side = 'left'
              return true
          }
-@@ -190,6 +262,7 @@
+@@ -190,6 +267,7 @@
          if (this.#portrait && this.#right?.element?.style?.display === 'none') {
              this.#left.element.style.display = 'none'
              this.#right.element.style.display = 'block'
@@ -298,7 +320,44 @@
              this.#side = 'right'
              return true
          }
-@@ -265,16 +338,19 @@
+@@ -241,13 +319,21 @@
+     }
+     get index() {
+         const spread = this.#spreads[this.#index]
+-        const section = spread?.center ?? (this.side === 'left'
++        // of two pages side by side, the right one tells how far one has read
++        const section = spread?.center ?? (this.#portrait && this.#side === 'left'
+             ? spread.left ?? spread.right : spread.right ?? spread.left)
+         return this.book.sections.indexOf(section)
+     }
+     #reportLocation(reason) {
+         this.dispatchEvent(new CustomEvent('relocate', { detail:
+-            { reason, range: null, index: this.index, fraction: 0, size: 1 } }))
++            { reason, range: null, index: this.index, fraction: 0, size: 1,
++                shown: this.#shown } }))
++    }
++    get #shown() {
++        const { left, right, center } = this.#spreads[this.#index]
++        return (center || this.#portrait ? [this.book.sections[this.index]] : [left, right])
++            .filter(section => section)
++            .map(section => this.book.sections.indexOf(section))
+     }
+     getSpreadOf(section) {
+         const spreads = this.#spreads
+@@ -260,26 +346,36 @@
+     }
+     async goToSpread(index, side, reason) {
+         if (index < 0 || index > this.#spreads.length - 1) return
++        this.#wantedSide = side
+         if (index === this.#index) {
+-            this.#render(side)
++            // the pages may still be loading
++            if (!this.#frames.length) return
++            if (this.#side !== 'center') this.#side = this.#left?.blank ? 'right'
++                : this.#right?.blank ? 'left' : side
++            this.#render()
++            for (const frame of this.#frames) this.#onShow(frame)
++            this.#reportLocation(reason)
              return
          }
          this.#index = index
@@ -317,8 +376,15 @@
 +            if (this.#turn !== turn) return
              const left = { index: indexL, src: srcL }
              const right = { index: indexR, src: srcR }
-             await this.#showSpread({ left, right, side })
-@@ -292,6 +368,30 @@
+-            await this.#showSpread({ left, right, side })
++            await this.#showSpread({ left, right })
+         }
+-        this.#reportLocation(reason)
++        if (this.#turn === turn) this.#reportLocation(reason)
+     }
+     async select(target) {
+         await this.goTo(target)
+@@ -292,6 +388,39 @@
          if (!section) return
          const { index, side } = this.getSpreadOf(section)
          await this.goToSpread(index, side)
@@ -329,17 +395,26 @@
 +        const frame = this.#frames.find(frame => frame.index === index)
 +        if (!frame?.onZoom) return
 +        try {
-+            const target = anchor(frame.iframe.contentDocument)?.getBoundingClientRect?.()
-+            if (!target?.width) return
-+            const page = frame.iframe.getBoundingClientRect()
-+            const view = this.getBoundingClientRect()
++            const target = anchor(frame.iframe.contentDocument)
++            const rect = target?.getBoundingClientRect?.()
++            if (!rect?.width) return
++            const getOffset = () => {
++                const page = frame.iframe.getBoundingClientRect()
++                // a position is put near the corner, words are put into the middle
++                const [x, y] = target.isPosition ? [MARGIN, MARGIN]
++                    : [innerWidth / 2, innerHeight / 2]
++                return [page.left + rect.left + rect.width / 2 - x,
++                    page.top + rect.top + rect.height / 2 - y]
++            }
 +            // not scrollBy(): WebKitGTK divides that distance by the zoom level on the
 +            // screen, but not in scrollLeft and scrollTop
-+            this.scrollTo(
-+                this.scrollLeft + page.left + target.left + target.width / 2
-+                    - view.left - view.width / 2,
-+                this.scrollTop + page.top + target.top + target.height / 2
-+                    - view.top - view.height / 2)
++            const [x, y] = getOffset()
++            this.scrollTo(this.scrollLeft + x, this.scrollTop + y)
++            // after a pinch, only a part of this element is visible
++            if (globalThis.visualViewport.scale > 1.01) {
++                const [x, y] = getOffset()
++                globalThis.scrollTo(globalThis.scrollX + x, globalThis.scrollY + y)
++            }
 +        } catch (e) {
 +            console.warn(e)
 +        }
@@ -349,7 +424,7 @@
      }
      async next() {
          const s = this.rtl ? this.#goLeft() : this.#goRight()
-@@ -304,10 +404,14 @@
+@@ -304,10 +433,14 @@
          else return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
      }
      getContents() {
@@ -385,6 +460,21 @@
      const trimmedEnd = normalizeWhitespace(end.slice(endOffset)).trimEnd()
 --- a/src/foliate-js/view.js
 +++ b/src/foliate-js/view.js
+@@ -324,12 +324,12 @@
+     #emit(name, detail, cancelable) {
+         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
+     }
+-    #onRelocate({ reason, range, index, fraction, size }) {
++    #onRelocate({ reason, range, index, fraction, size, shown }) {
+         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
+         const tocItem = this.#tocProgress?.getProgress(index, range)
+         const pageItem = this.#pageProgress?.getProgress(index, range)
+         const cfi = this.getCFI(index, range)
+-        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
++        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, shown }
+         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
+             this.history.replaceState(cfi)
+         this.#emit('relocate', this.lastLocation)
 @@ -386,9 +386,19 @@
              const { overlayer, doc } = obj
              overlayer.remove(value)
@@ -471,6 +561,70 @@
      async getCover() {
          try {
              const blob = await this.book.getCover?.()
+--- a/src/toc.js
++++ b/src/toc.js
+@@ -10,6 +10,20 @@
+     'subitems': 'object',
+ })
+ 
++// Tells also when the row that is selected already is selected again: a tap on it has to
++// go there, because the reader may have moved on since.
++const TOCSelection = GObject.registerClass({
++    GTypeName: 'FoliateTOCSelection',
++    Implements: [Gtk.SelectionModel],
++    Signals: { 'selected-again': {} },
++}, class extends Gtk.SingleSelection {
++    vfunc_select_item(pos) {
++        if (this.selected === pos) this.emit('selected-again')
++        else this.selected = pos
++        return true
++    }
++})
++
+ GObject.registerClass({
+     GTypeName: 'FoliateTOCView',
+     Properties: utils.makeParams({
+@@ -22,16 +36,22 @@
+     },
+ }, class extends Gtk.ListView {
+     #shouldGoToTocItem = true
++    // the item that the user has chosen
++    #chosen
+     #map = new Map()
+     #parentMap = new Map()
+     constructor(params) {
+         super(params)
+-        this.model = new Gtk.SingleSelection({ autoselect: false, can_unselect: true })
+-        this.model.connect('selection-changed', sel => {
++        this.model = new TOCSelection({ autoselect: false, can_unselect: true })
++        const go = sel => {
+             if (!this.#shouldGoToTocItem) return
+-            const href = sel.selected_item?.item?.href
+-            if (href) this.emit('go-to-href', href)
+-        })
++            const item = sel.selected_item?.item
++            if (!item?.href) return
++            this.#chosen = item
++            this.emit('go-to-href', item.href)
++        }
++        this.model.connect('selection-changed', go)
++        this.model.connect('selected-again', go)
+         this.connect('activate', (_, pos) => {
+             const { href } = this.model.model.get_item(pos).item ?? {}
+             if (href) this.emit('go-to-href', href)
+@@ -79,7 +99,11 @@
+         }
+         return results.reverse()
+     }
+-    setCurrent(id) {
++    // `isShown` tells if the target of an address is on the screen
++    setCurrent(id, isShown) {
++        // Several items can lead to the same page, or to the two pages that are shown. The
++        // one that was chosen stays selected.
++        if (this.#chosen && isShown?.(this.#chosen.href)) id = this.#chosen.id
+         if (id == null) {
+             this.model.unselect_item(this.model.selected)
+             return
 --- a/src/webview.js
 +++ b/src/webview.js
 @@ -2,6 +2,7 @@

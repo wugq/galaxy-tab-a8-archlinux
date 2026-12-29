@@ -6,7 +6,7 @@
 
 pkgname=foliate-poppler
 pkgver=3.3.0
-pkgrel=1
+pkgrel=2
 pkgdesc='E-book reader Foliate, which draws PDF files with Poppler'
 arch=(any)
 url='https://johnfactotum.github.io/foliate/'
@@ -44,10 +44,10 @@ source=(
 )
 sha256sums=(
   09d0cc0a34426a2e57af25d67147dfe9b77ebf638a5a041b9f5c42499c4db672
-  f4fdc695f3d6a22c7c11892daaee66d05e5d6668d8d07a8c6a06cf1eaf64a54e
-  afd781a27f44df134896f46176ea15e4d1a60189f485cb1cbdc96f8ddda888a8
+  4c1d35c0d0e84b88e514434d586ce85a2f11677e43b86f11de86f2796d93058c
+  df85ce671da40052c2ff27d48a02728dc3c25f95a7302485241e80b1fb57d8d9
   345be754d40b5955698e25f68ba6d373851fbf5b95172e8ce4c3fe2f2c1d4c58
-  8a7e7b7d9300c82c5455d09730ebfad59b98f0343ee9521ab0d2bae46adcad80
+  1ae19fcd2b60983ca89bbbc8931813210eed1a190f1cda8c8a0b86a13baad121
 )
 
 prepare() {
