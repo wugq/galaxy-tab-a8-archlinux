@@ -19,7 +19,7 @@ Read this chapter to learn:
 Install the tools:
 
 ```
-# pacman -S --needed base-devel aarch64-linux-gnu-gcc android-tools bc cpio dtc e2fsprogs git lz4 python qemu-user-static
+# pacman -S --needed base-devel aarch64-linux-gnu-gcc android-tools bc cpio dtc e2fsprogs git lz4 meson python python-jinja python-ply python-yaml qemu-user-static
 ```
 
 No other step needs root.
@@ -90,6 +90,11 @@ To change a package of this repository:
    ```
 
 4. Install the package from `build/repo/` on the tablet, see [Updating](02-installing.md#29-updating), or build a new image with `tools/build-image.sh`.
+
+An aarch64 package with `makedepends`, such as `libcamera`, links with libraries of the tablet.
+For it, `tools/build-packages.sh` first runs `tools/make-sysroot.sh`, which downloads these packages from Arch Linux ARM, verifies their signatures, and unpacks them into `build/sysroot`.
+The PKGBUILD passes the cross file `tools/meson-aarch64.ini` to meson through the variable `GTA8_MESON_CROSS`.
+Name every library that the package needs in `makedepends` or in the `depends` of the whole PKGBUILD, because the sysroot is made new each time.
 
 ## 1.6. Updating the Kernel
 
