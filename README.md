@@ -46,3 +46,4 @@ The AI agents Claude, Codex, and Grok took part in it.
 The files of this repository are under the MIT license, see [LICENSE](LICENSE).
 The kernel patches are under the GPL-2.0, like the kernel.
 The patches of Foliate are under the GPL-3.0 or later, like Foliate.
+The motion sensor's data in `packages/firmware-samsung-gta8` is from Bosch Sensortec, under the [BSD-3-Clause license](packages/firmware-samsung-gta8/LICENSE.Bosch).

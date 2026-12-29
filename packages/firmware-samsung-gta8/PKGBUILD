@@ -5,16 +5,21 @@
 
 pkgname=firmware-samsung-gta8
 pkgver=1
-pkgrel=2
+pkgrel=3
 pkgdesc='Wi-Fi, Bluetooth, GNSS, touchscreen, speaker and IMU firmware for the Samsung Galaxy Tab A8'
 arch=(any)
 url='https://github.com/librehat/gta8-sm-x200-linux'
 license=(LicenseRef-Samsung BSD-3-Clause)
 options=(!strip !debug)
-# Bosch's initialisation image for the BMI220 (BSD-3-Clause)
-source=(accelgyro_bmi220_config_tbin.h)
+# Bosch's initialisation image for the BMI220 (BSD-3-Clause), and its license. Both are from
+# third_party/bmi220 of https://chromium.googlesource.com/chromiumos/platform/ec.
+source=(
+  accelgyro_bmi220_config_tbin.h
+  LICENSE.Bosch
+)
 sha256sums=(
   d73c6745d3516f46798417831e5eb7624b02977d31392a59292d70d089a57ae5
+  0c369f78ee597a142f5d4aa4da5c9ccb1080acb3fddc305f392ef69a376e46c3
 )
 
 build() {
@@ -31,18 +36,17 @@ PY
 package() {
   # tools/build-packages.sh sets it
   local _firmware=${GTA8_FIRMWARE:?is not set}
-  local fw="$pkgdir/usr/lib/firmware"
-  install -Dm644 -t "$fw/uwe5622" "$_firmware"/uwe5622/{wcnmodem.bin,*.ini}
+  local _fw="$pkgdir/usr/lib/firmware"
+  install -Dm644 -t "$_fw/uwe5622" "$_firmware"/uwe5622/{wcnmodem.bin,*.ini}
   # The touchscreen's vendor differs between tablets: Novatek, Himax, FocalTech
-  install -Dm644 -t "$fw" "$_firmware"/touchscreen/*.bin
-  install -Dm644 -t "$fw" "$_firmware"/audio/aw882xx_pid_*_acf.bin
-  install -Dm644 -t "$fw" bmi220-init-data.fw
+  install -Dm644 -t "$_fw" "$_firmware"/touchscreen/*.bin
+  install -Dm644 -t "$_fw" "$_firmware"/audio/aw882xx_pid_*_acf.bin
+  install -Dm644 -t "$_fw" bmi220-init-data.fw
   # The PMSYS coprocessor calculates the position. Its firmware includes the calibration
   # of the magnetometer.
-  install -Dm644 -t "$fw" "$_firmware/gnss/gnssmodem.bin"
-  install -Dm644 -t "$fw/sprd/gta8" "$_firmware/gnss/pm_sys.bin"
+  install -Dm644 -t "$_fw" "$_firmware/gnss/gnssmodem.bin"
+  install -Dm644 -t "$_fw/sprd/gta8" "$_firmware/gnss/pm_sys.bin"
   install -Dm644 "$_firmware/gnss/EXEC_CALIBRATE_qmc6308" \
-    "$fw/sprd/gta8/pmsys-calibration.bin"
-  sed '/\*\//q' accelgyro_bmi220_config_tbin.h |
-    install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE.Bosch"
+    "$_fw/sprd/gta8/pmsys-calibration.bin"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE.Bosch
 }
