@@ -1,0 +1,171 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+# Contributor: David Runge <dvzrv@archlinux.org>
+# Contributor: Carl Smedstad <carsme@archlinux.org>
+# Contributor: Kevin Mihelich <kevin@archlinuxarm.org>
+#
+# The library of Arch Linux ARM with the cameras of the tablet. The other packages of
+# its libcamera (tools, documentation, GStreamer, Python) work with this one unchanged.
+
+pkgbase=libcamera
+pkgname=(
+  libcamera
+  libcamera-ipa
+)
+pkgver=0.7.2
+# Above the 4 of Arch Linux ARM, below its next one
+pkgrel=4.6
+pkgdesc='A complex camera support library for Linux, Android, and ChromeOS'
+arch=(aarch64)
+url='https://libcamera.org/'
+makedepends=(
+  git
+  gnutls
+  libdrm
+  libelf
+  libglvnd
+  libpisp
+  libunwind
+  libyaml
+  libyuv
+  mesa
+  meson
+  python-jinja
+  python-ply
+  python-yaml
+  systemd
+)
+# meson strips, as the strip of the host does not know aarch64. Arch Linux ARM builds
+# without lto, and with it the library exports fewer symbols.
+options=(!strip !debug !lto)
+source=(
+  "git+https://git.libcamera.org/libcamera/libcamera.git#tag=v$pkgver"
+  0001-libcamera-simple-Add-sprd-camsys.patch
+  0002-libcamera-Add-the-HI556-and-GC8034-sensors.patch
+  0003-libcamera-software_isp-Allow-limiting-output-sizes.patch
+  0004-ipa-simple-Add-tuning-files-for-the-HI556-and-the-GC.patch
+  0005-libcamera-camera_lens-Close-the-lens-subdev-when-not.patch
+  0006-libcamera-simple-Power-the-lens-only-while-the-camer.patch
+  0007-libcamera-software_isp-Add-autofocus.patch
+  0008-ipa-libipa-af-Act-once-on-a-trigger-and-a-pause.patch
+  0009-ipa-simple-Enable-autofocus-for-the-GC8034.patch
+  0010-libcamera-software_isp-Exclude-saturated-pixels-from.patch
+  0011-ipa-simple-agc-Allow-a-target-in-the-tuning-file.patch
+  0012-ipa-simple-Tune-the-colours-of-the-GC8034.patch
+  0013-ipa-simple-agc-Settle-in-about-one-second.patch
+)
+sha256sums=(
+  9a69690566abf41304b7a48c5279971a4d00f9ac930479ee8ef56345d8d2cc07
+  ac02ed66dd3bfe37350429d5e0a5cb00610d752ad6ce5ee5daa8531b3ab85430
+  7bc3c751f88eec3858f7b395f09d4b430c714c904e86f5527f88d6fcb173d945
+  e23c0bd6d2d03a70b7c3d33f8052f9cc1f64f699f68011a78a05c3e8ac8e573c
+  46606dfe8ef949223a842a8859eff6db452cb8634ee6aeffa1808af1df7a57ef
+  30bb32e52f8fed832df49ab48ce167cb1446c1f70d781a91374934a2507be2f5
+  cac73317a44f904ab2cbaf1410e7269e3b2b55aed4586872b9cfb9108abdb096
+  6a8379446a47679f4322bcf08876bfcea802ffd88836f93ec56bb711b0984244
+  d004b51ae3458855e2ed9f2e6e1c076ce3b83f7776aaf5866a4ffe5f88213fb3
+  ee5076d88dd2cb328675d8db840677078bd141262df9f4f2ae1775d6f481525d
+  ae609514cd0e98232ff4be349eef4b6e25715d2867f6673039d18c2998556752
+  938d8be50a0aad157283685bf2f3e7f2687fc1e0e32812eb6fb8cd4e95997ad3
+  c9c8be5b9a4a3db48970d04d0d4ed18758e01483310cb0e934369c01d6d02db0
+  2397323fa17fffe82998b4d0a790dc45bbb269d0a0563757d0afcbf9eefff02d
+)
+
+prepare() {
+  cd libcamera
+  local _src
+  for _src in "${source[@]}"; do
+    [[ $_src == *.patch ]] || continue
+    echo "Applying $_src..."
+    patch -Np1 <"../$_src"
+  done
+  # utils/gen-version.sh takes this before the state of the git repository
+  echo "$pkgver" >.tarball-version
+}
+
+build() {
+  # The options of Arch Linux ARM, without the parts of the other packages
+  arch-meson libcamera build --strip \
+    ${GTA8_MESON_CROSS:+--cross-file "$GTA8_MESON_CROSS"} \
+    -D v4l2=enabled \
+    -D tracing=disabled \
+    -D rpi-awb-nn=disabled \
+    -D apps-output-dng=disabled \
+    -D cam=disabled \
+    -D documentation=disabled \
+    -D gstreamer=disabled \
+    -D lc-compliance=disabled \
+    -D pycamera=disabled \
+    -D qcam=disabled
+  meson compile -C build
+}
+
+package_libcamera() {
+  license=(
+    Apache-2.0
+    CC0-1.0
+    'GPL-2.0-only WITH Linux-syscall-note'
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+    'GPL-2.0-or-later WITH Linux-syscall-note OR BSD-3-Clause'
+    'GPL-2.0-or-later WITH Linux-syscall-note OR MIT'
+  )
+  # The same build of the IPA: the library has the key for its signature
+  depends=(
+    glibc
+    gnutls
+    "libcamera-ipa=$pkgver-$pkgrel"
+    libelf
+    libgcc
+    libglvnd
+    libpisp
+    libstdc++
+    libunwind
+    libyaml
+    libyuv
+    sh
+    systemd-libs
+    libudev.so
+  )
+  optdepends=(
+    'gst-plugin-libcamera: GStreamer plugin'
+    'libcamera-docs: for documentation'
+    'libcamera-tools: for applications'
+  )
+  provides=(
+    libcamera.so
+    libcamera-base.so
+  )
+
+  # meson signs the IPA here, after it has stripped it
+  meson install -C build --destdir "$pkgdir"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/libcamera" \
+    libcamera/LICENSES/{BSD-3-Clause,Linux-syscall-note,MIT}.txt
+
+  # Part of libcamera-tools
+  rm "$pkgdir/usr/bin/libcamera-bug-report"
+  rm -rf ipa
+  mkdir ipa
+  mv "$pkgdir/usr/lib/libcamera" ipa/
+}
+
+package_libcamera-ipa() {
+  pkgdesc+=' - signed IPA'
+  license=(
+    BSD-2-Clause
+    CC-BY-SA-4.0
+    CC0-1.0
+    GPL-2.0-or-later
+    LGPL-2.1-or-later
+  )
+  depends=(
+    glibc
+    "libcamera=$pkgver-$pkgrel"
+    libgcc
+    libstdc++
+  )
+
+  mkdir -p "$pkgdir/usr/lib"
+  mv ipa/libcamera "$pkgdir/usr/lib/"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/libcamera-ipa" \
+    libcamera/LICENSES/BSD-2-Clause.txt
+}

@@ -20,7 +20,12 @@ The rear camera has a GT9769 focus driver at address 0x0e.
 ## State
 
 Both cameras deliver pictures.
-Applications need a libcamera with support for the camera interface and the image sensors, which is not in this repository yet.
+Applications need the packages `libcamera` and `libcamera-ipa` of this repository, which are not in the image.
+They replace those of Arch Linux ARM and add the camera interface, the image sensors, and autofocus.
+A newer version from Arch Linux ARM replaces them during an update, and the cameras then do not work in applications.
+
+The results below come from test packages with the same patches.
+With the packages of this repository, the rear camera delivers 1280x960 at 30 frames per second, and the front camera is found but not tested again.
 
 The kernel package contains the drivers.
 The measurements come from a test kernel with patches 0042 to 0056:
@@ -30,7 +35,7 @@ The measurements come from a test kernel with patches 0042 to 0056:
 | Rear camera, raw | 3264x2448 at 30 frames per second |
 | Rear camera with a patched libcamera and the GPU | 1280x960 at 30 frames per second |
 | Front camera, raw | 2592x1944 at 30 frames per second |
-| Focus | Autofocus of the patched libcamera works |
+| Focus | Autofocus works |
 
 Patches 0057 to 0060 are corrections for suspend, for the statistics, and for the focus motor at the end of a capture.
 With them, both cameras start and stop several times in a camera application, and lose their power afterwards.

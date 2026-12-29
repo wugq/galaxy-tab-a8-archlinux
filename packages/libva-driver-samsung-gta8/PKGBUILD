@@ -1,0 +1,55 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# Hardware decoding of H.264 for programs that use VA-API, such as Firefox and FFmpeg.
+# libva finds the driver by the name of the GPU driver, so no variable has to be set.
+
+pkgname=libva-driver-samsung-gta8
+pkgver=0.1
+pkgrel=1
+pkgdesc='VA-API driver for the video decoder of the Samsung Galaxy Tab A8 10.5 (2021)'
+arch=(aarch64)
+url='https://github.com/AsahiLinux/asahi-va-driver'
+license=(GPL-3.0-or-later)
+depends=(
+  glibc
+  libva
+)
+makedepends=(
+  git
+  libdrm
+  meson
+)
+optdepends=('firefox: H.264 videos with less CPU load')
+# meson strips, as the strip of the host does not know aarch64. Without lto, like the
+# packages of Arch Linux ARM.
+options=(!strip !debug !lto)
+backup=(etc/firefox/defaults/pref/gta8-video.js)
+_commit=60e1558f1585ebc9519843cb753e957a7cbb1373
+source=(
+  "git+$url.git#commit=$_commit"
+  0001-Use-the-driver-with-the-Samsung-Galaxy-Tab-A8.patch
+  gta8-video.js
+)
+sha256sums=(
+  9e11193d340a2af121cebcc7d8e255f8a2892762a31aee99d9d5e27e4ec84941
+  448f8b18a84ff76a78e1a31c328641663a9fb6b38f361259374d41cf7023cc97
+  a1f813f8fedd3aa14ab3c6ecaa2df985107cf3c6d48222be0ab36024eca88225
+)
+
+prepare() {
+  cd asahi-va-driver
+  patch -Np1 -i ../0001-Use-the-driver-with-the-Samsung-Galaxy-Tab-A8.patch
+}
+
+build() {
+  # driverdir: that of libva.pc has the sysroot in front
+  arch-meson asahi-va-driver build --strip -D driverdir=/usr/lib/dri \
+    ${GTA8_MESON_CROSS:+--cross-file "$GTA8_MESON_CROSS"}
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  # Firefox reads this directory after its own defaults, and the profile after that.
+  install -Dm644 -t "$pkgdir/etc/firefox/defaults/pref" gta8-video.js
+}

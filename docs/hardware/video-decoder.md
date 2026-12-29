@@ -10,7 +10,9 @@ It has its own IOMMU, power domain, and clock.
 The driver `sprd-vsp` decodes H.264: Constrained Baseline, Main, and High, progressive, with 8 bits and 4:2:0.
 The largest size is 1920x1088, or 1088x1920 for portrait video.
 It is a stateless V4L2 decoder, so an application needs a program that reads the headers of the stream.
-The image does not contain such a program for browsers yet.
+For Firefox and other applications with VA-API, this is the package `libva-driver-samsung-gta8`, which is not in the image.
+It also sets the defaults of Firefox so that YouTube sends H.264 instead of VP9 or AV1.
+A value that is set in `about:config` has priority.
 
 These parts have no support:
 
@@ -27,7 +29,7 @@ Most results come from a test kernel with the same driver:
 | Pictures of the test clips, compared with FFmpeg | No difference |
 | Time for a picture of 1080p, High | 12.3 ms, 16.3 ms with 8 slices |
 | 1080p with FFmpeg and VA-API, without a display | 72 pictures per second |
-| YouTube in Firefox, 1080p at 30 pictures per second, with a VA-API driver that is not in this repository | Smooth, about 12 % CPU load |
+| YouTube in Firefox, 1080p at 30 pictures per second, with the VA-API driver | Smooth, about 12 % CPU load |
 | YouTube in Firefox, 1080p at 60 pictures per second | The decoder keeps up, but Firefox drops about one picture in six |
 | Suspend | The decoder works after the wake-up, and has no power when idle |
 

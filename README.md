@@ -18,6 +18,8 @@ The packaging and the defaults follow Nura.
 | `packages/firmware-samsung-gta8` | Firmware of the tablet |
 | `packages/device-samsung-gta8` | Boot image, network, Bluetooth, and audio settings |
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
+| `packages/libcamera` | libcamera of Arch Linux ARM with the cameras of the tablet, not in the image |
+| `packages/libva-driver-samsung-gta8` | VA-API driver for the video decoder, not in the image |
 | `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver, not in the image |
 | `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
@@ -38,12 +40,21 @@ This work is built on:
 - [EberhartLeberhart's port of the Xiaomi Redmi A5](https://github.com/EberhartLeberhart/Mainline-Linux-f-r-das-Xiaomi-Redmi-A5-serenity-), whose driver showed how the video decoder works
 - The rkvdec driver of Linux by Collabora, for a table of the video decoder
 - [Rockchip's kernel](https://github.com/rockchip-linux/kernel), for the register table of the rear camera
+- [asahi-va-driver](https://github.com/AsahiLinux/asahi-va-driver) by Ondrej Jirman, the base of the VA-API driver
+- [libcamera](https://libcamera.org), and the authors of the work that our patches port to it: Milan Zamazal and Simeon Huang for the autofocus, Marco Ziliani for the power of the lens, Laurent Pinchart for the white balance, and Robert Mader for the limit of the picture size
 
 The AI agents Claude, Codex, and Grok took part in it.
 
 ## License
 
 The files of this repository are under the MIT license, see [LICENSE](LICENSE).
-The kernel patches are under the GPL-2.0, like the kernel.
-The patches of Foliate are under the GPL-3.0 or later, like Foliate.
+The patches have the licenses of the software that they change:
+
+| Patches | License |
+| --- | --- |
+| `packages/linux-samsung-gta8` | GPL-2.0 |
+| `packages/libva-driver-samsung-gta8` | GPL-3.0 or later, see its [COPYING](packages/libva-driver-samsung-gta8/COPYING) |
+| `packages/libcamera` | LGPL-2.1 or later |
+| `packages/foliate-pdfjs`, `packages/foliate-poppler` | GPL-3.0 or later |
+
 The motion sensor's data in `packages/firmware-samsung-gta8` is from Bosch Sensortec, under the [BSD-3-Clause license](packages/firmware-samsung-gta8/LICENSE.Bosch).
