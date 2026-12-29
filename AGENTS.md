@@ -6,7 +6,7 @@ They apply to every change, by people and AI agents alike.
    way Nura does them. The kernel is the stable one from kernel.org, with the hardware
    support as patches. Give a reason for anything done differently. Upstream files that
    can be used unchanged are fetched at a fixed version, not copied. The exception is
-   Nura: its files are kept here, so that the build does not need its repositories.
+   librehat: those files are kept here, so that the build does not need the repositories.
 2. **The scope is the install image**: the hardware support and a basic KDE tablet.
    A basic tablet has the Plasma Mobile desktop with Wi-Fi, Bluetooth, sound, and power
    management, and four applications: settings, terminal, file manager, and clock.

@@ -1,7 +1,7 @@
 # Maintainer: wugq <wugq.dev@gmail.com>
 #
 # Everything of the Samsung Galaxy Tab A8 that is not specific to a desktop.
-# The Arch counterpart of Nura's package of this name. The files for the GPU, Bluetooth, and
+# The Arch counterpart of librehat's package for Nura. The files for the GPU, Bluetooth, and
 # audio (*.rules, sprd-bt*, ucm-*) come from there.
 
 pkgname=device-samsung-gta8

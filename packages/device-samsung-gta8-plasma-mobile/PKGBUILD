@@ -29,9 +29,9 @@ source=(
   LICENSE
   # Arch's plasma-mobile is built without it (INSTALL_SYSTEMD_SERVICE)
   "https://invent.kde.org/plasma/plasma-mobile/-/raw/v$_plasma/plasma-mobile.service"
-  # postmarketOS, by way of Nura
-  kscreenlockerrc
   # Nura
+  kscreenlockerrc
+  # librehat's package for Nura
   kwinoutputconfig.json
   powerdevilrc
   org.kde.plasma.mobile.homescreen.folio.js

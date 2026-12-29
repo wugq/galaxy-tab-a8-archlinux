@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Moves the kernel to a multiple of 2 MiB, as the bootloader puts it at another address.
- * From the package linux-samsung-gta8 of Nura, by Simeon Huang.
+ * From librehat's package for Nura, by Simeon Huang.
  */
 	.text
 	.globl _start
