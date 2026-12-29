@@ -1,0 +1,38 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# A test program, which is not a part of the image.
+
+pkgname=gta8-cameratest
+pkgver=1
+pkgrel=1
+pkgdesc='Window with the pictures and the state of the cameras of the Samsung Galaxy Tab A8'
+arch=(aarch64)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(GPL-2.0-only)
+depends=(glibc libcamera libgcc libstdc++ qt6-base)
+makedepends=(pkgconf)
+options=(!strip !debug)
+source=(gta8-cameratest.cpp gta8-cameratest.desktop)
+sha256sums=(
+  dcd639ae4d55c186aac4e0813809dc80a0c25875fac8a0b6415e017b19f2de54
+  8965572e98cff9d0308ee0510f00f9d4c345d5ead16a226e7324cb4df3adf8c9
+)
+
+build() {
+  local _flags _root=''
+  if [[ $(uname -m) != aarch64 ]]; then
+    # The libraries of tools/make-sysroot.sh. build-packages.sh builds in /mnt.
+    _root=/mnt/build/sysroot
+    export PKG_CONFIG_SYSROOT_DIR=$_root PKG_CONFIG_LIBDIR=$_root/usr/lib/pkgconfig
+  fi
+  read -ra _flags < <(pkgconf --cflags --libs Qt6DBus Qt6Widgets libcamera)
+  # shellcheck disable=SC2086
+  "${CROSS_COMPILE:-}g++" ${_root:+--sysroot="$_root" -B"$_root/usr/lib"} \
+    $CXXFLAGS -std=c++20 -Wall -Wextra -o gta8-cameratest gta8-cameratest.cpp \
+    -s $LDFLAGS ${_root:+-L"$_root/usr/lib"} "${_flags[@]}"
+}
+
+package() {
+  install -Dm755 -t "$pkgdir/usr/bin" gta8-cameratest
+  install -Dm644 -t "$pkgdir/usr/share/applications" gta8-cameratest.desktop
+}

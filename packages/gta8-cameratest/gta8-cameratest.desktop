@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Camera Test
+Comment=Show the pictures and the state of the cameras
+Exec=gta8-cameratest
+Icon=camera-photo
+Categories=Utility;
+StartupNotify=true

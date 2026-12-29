@@ -25,7 +25,8 @@ They replace those of Arch Linux ARM and add the camera interface, the image sen
 A newer version from Arch Linux ARM replaces them during an update, and the cameras then do not work in applications.
 
 The results below come from test packages with the same patches.
-With the packages of this repository, the rear camera delivers 1280x960 at 30 frames per second, and the front camera is found but not tested again.
+With the packages of this repository, both cameras deliver 1280x960 at 30 frames per second.
+The front camera was tested with its test pattern.
 
 The kernel package contains the drivers.
 The measurements come from a test kernel with patches 0042 to 0056:
@@ -54,6 +55,37 @@ The cases that they correct are not tested.
   120 later starts did not show it.
 - The display reported `layer FIFO underflow` five times while the camera applications ran.
   The cause is not known.
+
+## Test Program
+
+The package `gta8-cameratest` is not a part of the image.
+It shows the live picture of one camera, and these values:
+
+- Sensor, picture size, pictures per second, and the number of lost pictures
+- Exposure, gain, and color temperature, as `libcamera` reports them
+
+`libcamera` does not report the lens position.
+
+1. Build the packages on the computer:
+
+   ```
+   % tools/build-packages.sh libcamera gta8-cameratest
+   ```
+
+2. Copy the packages `libcamera`, `libcamera-ipa`, and `gta8-cameratest` from `build/repo/` to the tablet and install them there:
+
+   ```
+   # pacman -U libcamera-*.pkg.tar.zst gta8-cameratest-*.pkg.tar.zst
+   ```
+
+3. Start **Camera Test** in the application list.
+
+The button **Save picture** stores the picture in `~/Pictures`.
+The window then shows the stored file and its name until **Back to live picture**.
+The live picture of the front camera is mirrored, and the stored one is not.
+
+The camera stops when the window is minimized or closed.
+It also stops before a suspend, which is tested only with a simulated signal.
 
 ## Next Steps
 
