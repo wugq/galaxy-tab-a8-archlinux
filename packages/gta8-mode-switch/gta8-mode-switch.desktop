@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Switch Mode
+Comment=Choose the tablet or the desktop mode
+Exec=gta8-switch-mode
+Icon=computer
+Terminal=false
+Categories=System;
+StartupWMClass=org.qt-project.qml

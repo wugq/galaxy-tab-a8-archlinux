@@ -1,0 +1,52 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# The Plasma desktop as a second mode of plasma-mobile.service, for a keyboard and a
+# mouse. It is not a part of the image. Its window restarts the tablet in the chosen mode.
+
+pkgname=gta8-mode-switch
+pkgver=2
+pkgrel=1
+pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
+arch=(any)
+url='https://github.com/librehat/gta8-sm-x200-linux'
+license=(MIT)
+depends=(
+  bash
+  device-samsung-gta8-plasma-mobile
+  kirigami
+  plasma-desktop
+  plasma-keyboard
+  qt6-declarative
+)
+options=(!debug)
+source=(
+  LICENSE
+  gta8-mode-switch.conf
+  gta8-mode-switch.desktop
+  gta8-session
+  gta8-switch-mode
+  gta8-switch-mode.qml
+  ksmserverrc
+  kwinrc
+)
+sha256sums=(
+  0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
+  6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
+  1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
+  1daf68945439cc23cfc75196a962bf34b2a89fd1543a83a1c456e3abafc55474
+  785180c04c94499d0ccb5570eea96cca381cdbbd8f6de71d05b18fb3775317fd
+  b5839576b7aa32285c880b5ced6637a49a6e9179bc1e42dcb2aab1070098d13e
+  ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
+  217dadd422a2a4ded2536aab4182568a68002a58f3ededbcb7e4a5f9dcf44283
+)
+
+package() {
+  install -Dm755 -t "$pkgdir/usr/bin" gta8-session gta8-switch-mode
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system/plasma-mobile.service.d" \
+    gta8-mode-switch.conf
+  install -Dm644 -t "$pkgdir/usr/share/applications" gta8-mode-switch.desktop
+  install -Dm644 -t "$pkgdir/usr/share/$pkgname" gta8-switch-mode.qml
+  # Only the desktop reads this directory
+  install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" ksmserverrc kwinrc
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
+}

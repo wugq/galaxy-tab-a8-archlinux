@@ -1,0 +1,36 @@
+#!/bin/bash
+# Start the session of plasma-mobile.service: Plasma Mobile or the Plasma desktop,
+# whichever gta8-switch-mode chose last.
+
+set -euo pipefail
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/gta8-mode-switch
+
+# The desktop did not start, or not for 30 seconds, the last time: go back to the tablet mode.
+if [[ -e $state/starting ]]; then
+  echo "The desktop did not start, starting Plasma Mobile" >&2
+  rm -f "$state"/{desktop,starting}
+  systemctl --user unset-environment QT_QUICK_CONTROLS_MOBILE \
+    QT_WAYLAND_DISABLE_WINDOWDECORATION XDG_CONFIG_DIRS || true
+fi
+
+if [[ ! -e $state/desktop ]]; then
+  exec /usr/bin/startplasmamobile
+fi
+
+touch "$state/starting"
+(
+  sleep 30
+  # A desktop that hangs before its panel is there keeps the mark
+  until busctl --user status org.kde.plasmashell >/dev/null 2>&1; do
+    sleep 5
+  done
+  rm -f "$state/starting"
+) &
+
+# These two come from environment.d, so that only the user manager can replace them.
+systemctl --user set-environment \
+  QT_QUICK_CONTROLS_MOBILE=false QT_WAYLAND_DISABLE_WINDOWDECORATION=
+export QT_QUICK_CONTROLS_MOBILE=false
+export XDG_CONFIG_DIRS=/etc/xdg/gta8-desktop:/etc/xdg
+exec /usr/bin/startplasma-wayland
