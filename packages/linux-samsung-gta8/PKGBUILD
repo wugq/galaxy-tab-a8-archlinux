@@ -174,11 +174,11 @@ _make() {
 
 prepare() {
   cd "linux-$pkgver"
-  local src
-  for src in "${source[@]}"; do
-    [[ $src == *.patch ]] || continue
-    echo "Applying $src..."
-    patch -Np1 <"../$src"
+  local _src
+  for _src in "${source[@]}"; do
+    [[ $_src == *.patch ]] || continue
+    echo "Applying $_src..."
+    patch -Np1 <"../$_src"
   done
   cp ../config .config
   _make olddefconfig
@@ -209,13 +209,13 @@ PY
 
 package() {
   cd "linux-$pkgver"
-  local modulesdir
-  modulesdir="$pkgdir/usr/lib/modules/$(<version)"
+  local _modulesdir
+  _modulesdir="$pkgdir/usr/lib/modules/$(<version)"
 
-  install -Dm644 Image.reloc "$modulesdir/vmlinuz"
-  echo "$pkgname" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
-  install -Dm644 -t "$modulesdir/dtb" arch/arm64/boot/dts/sprd/ums512-samsung-gta8*.dtb
+  install -Dm644 Image.reloc "$_modulesdir/vmlinuz"
+  echo "$pkgname" | install -Dm644 /dev/stdin "$_modulesdir/pkgbase"
+  install -Dm644 -t "$_modulesdir/dtb" arch/arm64/boot/dts/sprd/ums512-samsung-gta8*.dtb
   _make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist \
     modules_install
-  rm -f "$modulesdir"/build
+  rm -f "$_modulesdir"/build
 }

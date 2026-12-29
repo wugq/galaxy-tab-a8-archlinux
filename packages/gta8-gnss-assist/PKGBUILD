@@ -31,12 +31,12 @@ sha256sums=(
 )
 
 package() {
-  local unit
+  local _unit
   install -Dm755 -t "$pkgdir/usr/lib/gta8-gnss-assist" gta8-gnss-assist
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" \
     gta8-gnss-assist.service gta8-gnss-fetch.service
-  for unit in gta8-gnss@ gta8-gpstest@; do
+  for _unit in gta8-gnss@ gta8-gpstest@; do
     install -Dm644 receiver.conf \
-      "$pkgdir/usr/lib/systemd/system/$unit.service.d/50-assist.conf"
+      "$pkgdir/usr/lib/systemd/system/$_unit.service.d/50-assist.conf"
   done
 }
