@@ -2,16 +2,16 @@ Show PDF files in one column with the setting Scrolled Mode.
 
 --- a/src/foliate-js/pdf.js
 +++ b/src/foliate-js/pdf.js
-@@ -25,7 +25,7 @@
-     const root = doc.documentElement
+@@ -26,7 +26,7 @@
      let timer, task, scale, base, detail, generation = 0
      let retries = 0
--    renderLayers(page, doc, viewport).catch(e => console.warn(e))
-+    const layers = renderLayers(page, doc, viewport).catch(e => console.warn(e))
+     const controller = new AbortController()
+-    renderLayers(page, doc, viewport, controller.signal)
++    const layers = renderLayers(page, doc, viewport, controller.signal)
+         // a page that has been closed needs no text
+         .catch(e => controller.signal.aborted || console.warn(e))
  
-     const draw = async (density, x, y, w, h, id) => {
-         // Fonts are installed in the parent document.
-@@ -137,7 +137,9 @@
+@@ -140,7 +140,9 @@
              root.style.transform = `scale(${scale})`
              schedule()
          },
@@ -21,8 +21,8 @@ Show PDF files in one column with the setting Scrolled Mode.
 +        move: () => base && schedule(),
          close() {
              generation++
-             clearTimeout(timer)
-@@ -236,6 +238,7 @@
+             controller.abort()
+@@ -244,6 +246,7 @@
              painter.zoom(scale)
          },
          onMove: () => painter?.move(),
@@ -30,7 +30,7 @@ Show PDF files in one column with the setting Scrolled Mode.
          unload: () => {
              URL.revokeObjectURL(src)
              painter?.close()
-@@ -295,6 +298,7 @@
+@@ -303,6 +306,7 @@
      book.sections = Array.from({ length: pdf.numPages }, (_, i) => ({
          id: i,
          load: async () => renderPage(await pdf.getPage(i + 1)),
@@ -314,6 +314,7 @@ Show PDF files in one column with the setting Scrolled Mode.
 +        if (position) move(position[0], position[1] * ratio - inset)
 +        else move(null, typeof anchor === 'number' ? anchor * ratio : 0)
 +        this.#chosen = tocItem ? { index, tocItem } : null
++        this.#isOpen = true
 +        if (typeof anchor === 'function') {
 +            // words are only there after the page has been loaded
 +            const page = this.#pages.get(index)
@@ -334,7 +335,6 @@ Show PDF files in one column with the setting Scrolled Mode.
 +                console.warn(e)
 +            }
 +        }
-+        this.#isOpen = true
 +        this.#report()
 +    }
 +    #turn(direction, distance) {

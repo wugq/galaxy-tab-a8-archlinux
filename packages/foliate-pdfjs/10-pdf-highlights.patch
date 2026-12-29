@@ -2,9 +2,17 @@ Draw highlights and marks in PDF files.
 
 --- a/src/foliate-js/pdf.js
 +++ b/src/foliate-js/pdf.js
-@@ -162,6 +162,8 @@
-     })
+@@ -146,6 +146,7 @@
+         close() {
+             generation++
+             controller.abort()
++            doc.dispatchEvent(new Event('close'))
+             clearTimeout(timer)
+             task?.cancel()
+             release(base)
+@@ -168,6 +169,8 @@
      await textLayer.render()
+     if (signal.aborted) return
      doc.querySelector('.textLayer').replaceWith(container)
 +    // after the rest of this function
 +    queueMicrotask(() => doc.dispatchEvent(new Event('text-layer')))
@@ -13,7 +21,7 @@ Draw highlights and marks in PDF files.
      // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
 --- a/src/foliate-js/pdf-view.js
 +++ b/src/foliate-js/pdf-view.js
-@@ -364,18 +364,47 @@
+@@ -364,18 +364,49 @@
  class PDFView extends HTMLElement {
      #book
      #target
@@ -31,11 +39,13 @@ Draw highlights and marks in PDF files.
                  this.dispatchEvent(new CustomEvent(type, { detail })))
 +        this.renderer.addEventListener('load', ({ detail: { doc, index } }) => {
 +            // the page on the empty side of a spread has no index
-+            if (index != null) this.#texts.set(doc, new Promise(resolve =>
++            if (index != null) this.#texts.set(doc, new Promise(resolve => {
 +                doc.addEventListener('text-layer', () => {
 +                    this.#addOverlayer(doc, index)
 +                    resolve()
-+                }, { once: true })))
++                }, { once: true })
++                doc.addEventListener('close', resolve, { once: true })
++            }))
 +        })
          this.renderer.open(this.#book)
          this.replaceChildren(this.renderer)
@@ -62,7 +72,7 @@ Draw highlights and marks in PDF files.
      setAttribute(name, value) {
          const old = this.getAttribute(name)
          super.setAttribute(name, value)
-@@ -398,9 +427,14 @@
+@@ -398,9 +429,14 @@
          this.style.display = 'contents'
          this.#start()
      }
@@ -79,7 +89,7 @@ Draw highlights and marks in PDF files.
      }
      get index() {
          return this.renderer.index
-@@ -423,6 +457,7 @@
+@@ -423,6 +459,7 @@
      }
      getContents() {
          return this.renderer.getContents()

@@ -13,7 +13,7 @@ Select text by touch, and join the lines of PDF files for the tools.
      next() { return this.#exec('reader.view.next') }
 --- a/src/foliate-js/pdf-view.js
 +++ b/src/foliate-js/pdf-view.js
-@@ -287,8 +287,8 @@
+@@ -288,8 +288,8 @@
                      selection.removeAllRanges()
                      selection.addRange(range)
                  }
@@ -23,10 +23,10 @@ Select text by touch, and join the lines of PDF files for the tools.
 +                // a position that is only a page has no text
              }
          }
-         this.#isOpen = true
+         this.#report()
 --- a/src/foliate-js/touch-selection.js
 +++ b/src/foliate-js/touch-selection.js
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,283 @@
 +// Text selection by touch. WebKitGTK has only the selection of the mouse: a long press is a
 +// click with the right button.
 +
@@ -133,6 +133,7 @@ Select text by touch, and join the lines of PDF files for the tools.
 +    #handles
 +    #timer
 +    #start
++    #finger
 +    #isActive = false
 +    #isHandle = false
 +    // from the finger to the line, while a handle is moved
@@ -169,20 +170,27 @@ Select text by touch, and join the lines of PDF files for the tools.
 +    }
 +    #onStart(e) {
 +        clearTimeout(this.#timer)
-+        if (this.#isActive) return
++        if (this.#isActive && Array.from(e.touches)
++            .some(x => x.identifier === this.#finger)) return
++        this.#isActive = false
 +        if (e.touches.length > 1) return this.#start = null
-+        const { clientX: x, clientY: y, screenX, screenY } = e.changedTouches[0]
++        const { identifier, clientX: x, clientY: y, screenX, screenY } = e.changedTouches[0]
++        this.#finger = identifier
 +        this.#start = { screenX, screenY }
 +        this.#timer = setTimeout(() => this.#select(x, y), PRESS_TIME)
 +    }
++    // another finger neither changes nor ends the selection
++    #findTouch(e) {
++        return Array.from(e.changedTouches).find(x => x.identifier === this.#finger)
++    }
 +    #onMove(e) {
-+        const touch = e.changedTouches[0]
++        const touch = this.#findTouch(e)
 +        if (this.#isActive) {
 +            // otherwise the page would scroll
 +            e.preventDefault()
 +            e.stopPropagation()
-+            this.#extend(touch.clientX, touch.clientY)
-+        } else if (this.#start) {
++            if (touch) this.#extend(touch.clientX, touch.clientY)
++        } else if (this.#start && touch) {
 +            const distance = Math.hypot(touch.screenX - this.#start.screenX,
 +                touch.screenY - this.#start.screenY)
 +            // Books in pages move with the finger, and WebKit makes no click of it then. An
@@ -193,6 +201,10 @@ Select text by touch, and join the lines of PDF files for the tools.
 +        }
 +    }
 +    #onEnd(e) {
++        if (this.#isActive && !this.#findTouch(e)) {
++            e.preventDefault()
++            return e.stopPropagation()
++        }
 +        clearTimeout(this.#timer)
 +        const isTap = e.type === 'touchend' && this.#start
 +        this.#start = null
@@ -286,7 +298,8 @@ Select text by touch, and join the lines of PDF files for the tools.
 +                : [range.startContainer, range.startOffset]
 +            this.#anchor = { start: { node, offset }, end: { node, offset } }
 +            this.#measure()
-+            const { clientX, clientY } = e.changedTouches[0]
++            const { identifier, clientX, clientY } = e.changedTouches[0]
++            this.#finger = identifier
 +            const rects = Array.from(range.getClientRects()).filter(rect => rect.width)
 +            const rect = isStart ? rects[0] : rects.at(-1)
 +            this.#offset = [(isStart ? rect.left + 1 : rect.right - 1) - clientX,
