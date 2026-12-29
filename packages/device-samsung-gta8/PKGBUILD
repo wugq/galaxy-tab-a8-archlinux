@@ -5,7 +5,7 @@
 # audio (*.rules, sprd-bt*, ucm-*) come from there.
 
 pkgname=device-samsung-gta8
-pkgver=10
+pkgver=11
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -40,6 +40,7 @@ source=(
   LICENSE
   10-gta8-sshd.conf
   50-gta8-networkmanager.conf
+  61-gta8-touchscreen.rules
   80-device-samsung-gta8.preset
   80-gta8-usb0.network
   51-gta8-pulseaudio.conf
@@ -70,6 +71,7 @@ sha256sums=(
   31327723d2e251799b8a4c656ae6fd62f858dc63b01d27542612b20fec6e68f3
   72204a6a447f3aeef4d63f8e4bfb7b2be5c59f706f39e5fe62efb9bce89b0121
   dcc017a7cc1ac1174b99d1896f5c6a0670c84d84b04c27cf8c545d7e3cae3190
+  5c954ee624c5d1df6f4f90b491e311da6f1b54f2d3b4a7ead19536b26f1ad474
   63b0f454d8f543e807a206c343e45a1ecfda3972086031d5ee9cdf523648d0df
   fa8c83bfc32d43c4641d252e6663626c7168667877c667b022e89d865412a8fc
   205e87512b7fd277430e629e9efd76366bc4a753e03923d2909ddc7a3651df5c
@@ -140,7 +142,8 @@ package() {
   install -Dm644 gta8-oomd-user.conf "$systemd/system/user@.service.d/samsung-gta8.conf"
   install -Dm644 gta8-oomd-app.conf "$systemd/user/app.slice.d/samsung-gta8.conf"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" gta8-pacman-init.service
-  install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" 99-samsung-gta8-gpu-devfreq.rules
+  install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" \
+    61-gta8-touchscreen.rules 99-samsung-gta8-gpu-devfreq.rules
   install -Dm644 gta8-zram.conf "$pkgdir/usr/lib/systemd/zram-generator.conf"
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" 80-device-samsung-gta8.preset
 

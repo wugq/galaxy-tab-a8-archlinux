@@ -1,0 +1,3 @@
+# The touchscreen reports the palm as a key with the number of a mouse button. udev then
+# takes it for a mouse too, and Plasma does not enter its touch mode.
+ACTION!="remove", SUBSYSTEM=="input", ATTRS{name}=="sec_touchscreen", ENV{ID_INPUT_MOUSE}=""

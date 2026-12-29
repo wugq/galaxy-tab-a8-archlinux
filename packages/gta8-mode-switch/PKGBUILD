@@ -1,10 +1,11 @@
 # Maintainer: wugq <wugq.dev@gmail.com>
 #
-# The Plasma desktop as a second mode of plasma-mobile.service, for a keyboard and a
-# mouse. It is not a part of the image. Its window restarts the tablet in the chosen mode.
+# The Plasma desktop as a second mode of plasma-mobile.service, for light
+# development. It works with touch, and better with a keyboard and a mouse. It is not a part
+# of the image. Its window restarts the tablet in the chosen mode.
 
 pkgname=gta8-mode-switch
-pkgver=2
+pkgver=3
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -18,9 +19,14 @@ depends=(
   plasma-keyboard
   qt6-declarative
 )
+optdepends=(
+  'kate: editor that works with touch'
+  'konsole: terminal, also inside Kate'
+)
 options=(!debug)
 source=(
   LICENSE
+  breezerc
   gta8-mode-switch.conf
   gta8-mode-switch.desktop
   gta8-session
@@ -31,13 +37,14 @@ source=(
 )
 sha256sums=(
   0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
+  72b4daefa55863239a7700421833707b85e360b8a41245b8e5b8c095f983b1b7
   6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
   1daf68945439cc23cfc75196a962bf34b2a89fd1543a83a1c456e3abafc55474
   785180c04c94499d0ccb5570eea96cca381cdbbd8f6de71d05b18fb3775317fd
   b5839576b7aa32285c880b5ced6637a49a6e9179bc1e42dcb2aab1070098d13e
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
-  217dadd422a2a4ded2536aab4182568a68002a58f3ededbcb7e4a5f9dcf44283
+  32033acc8ede392ce97fb93a30ce2b7aff05ce8e6676ff0bd484272a49a514ef
 )
 
 package() {
@@ -47,6 +54,7 @@ package() {
   install -Dm644 -t "$pkgdir/usr/share/applications" gta8-mode-switch.desktop
   install -Dm644 -t "$pkgdir/usr/share/$pkgname" gta8-switch-mode.qml
   # Only the desktop reads this directory
-  install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" ksmserverrc kwinrc
+  install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" \
+    breezerc ksmserverrc kwinrc
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
 }

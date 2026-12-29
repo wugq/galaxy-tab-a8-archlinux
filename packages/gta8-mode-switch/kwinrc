@@ -3,3 +3,7 @@ InputMethod=/usr/share/applications/org.kde.plasma.keyboard.desktop
 
 [Plugins]
 blurEnabled=false
+
+# New windows fill the screen
+[Windows]
+Placement=Maximizing
