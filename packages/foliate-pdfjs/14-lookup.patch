@@ -1,0 +1,77 @@
+Try again when a dictionary or translation request fails, and clean the word.
+
+--- a/src/gresource.xml
++++ b/src/gresource.xml
+@@ -263,6 +263,7 @@
+     <file>selection-tools/common.css</file>
+     <file>selection-tools/translate.html</file>
+     <file>selection-tools/wikipedia.html</file>
++    <file>selection-tools/fetch.js</file>
+     <file>selection-tools/wiktionary.html</file>
+     <file>common/widgets.js</file>
+     <file>reader/markup.js</file>
+--- a/src/selection-tools/fetch.js
++++ b/src/selection-tools/fetch.js
+@@ -0,0 +1,12 @@
++// The first connection after a rest can fail when the network has to wake up. An answer with an
++// error is an answer.
++const fetchAgain = async (url, retries = 2) => {
++    try {
++        return await fetch(url)
++    } catch (e) {
++        if (!retries) throw e
++        console.warn(e)
++        await new Promise(resolve => setTimeout(resolve, 500))
++        return fetchAgain(url, retries - 1)
++    }
++}
+--- a/src/selection-tools/translate.html
++++ b/src/selection-tools/translate.html
+@@ -92,11 +92,12 @@
+     <form method="dialog" role="listbox"></form>
+ </dialog>
+ <script src="../common/widgets.js" type="module"></script>
++<script src="fetch.js"></script>
+ <script>
+ const googleTranslate = (text, lang) =>
+-    fetch('https://translate.googleapis.com/translate_a/single?client=gtx'
++    fetchAgain('https://translate.googleapis.com/translate_a/single?client=gtx'
+     + '&ie=UTF-8&oe=UTF-&sl=auto&tl=' + lang
+-    + '&dt=t&q=' + text)
++    + '&dt=t&q=' + encodeURIComponent(text))
+         .then(res => res.ok ? res.json() : Promise.reject(new Error()))
+         .then(json => json[0].map(x => x[0]).join(''))
+ 
+--- a/src/selection-tools/wiktionary.html
++++ b/src/selection-tools/wiktionary.html
+@@ -3,6 +3,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <link href="common.css" rel="stylesheet">
++<script src="fetch.js"></script>
+ <base href="https://en.wiktionary.org/wiki/Wiktionary:Main_Page">
+ <style>
+ ul {
+@@ -29,10 +30,10 @@
+ const footer = document.querySelector('footer')
+ const wiktionary = (word, language, languageName) => {
+     document.body.dataset.state = 'loading'
+-    return fetch(`https://en.wiktionary.org/api/rest_v1/page/definition/${word}`)
++    return fetchAgain(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(word)}`)
+         .then(res => res.ok ? res.json() : Promise.reject(new Error()))
+         .then(json => {
+-            const results = language ? json[language]
++            const results = language ? json[language] ?? json['en'] ?? Object.values(json)[0]
+                 : languageName ? Object.values(json)
+                     .find(x => x.some(x => x.language === languageName))
+                 : json['en']
+@@ -109,6 +110,8 @@
+     document.querySelector('footer').innerHTML = msg.footer
+     msgError = msg.error
+     msgErrorAction = msg.errorAction
+-    wiktionary(text, lang)
++    // punctuation and soft hyphens are not a part of the word
++    const word = text.replaceAll('\u00ad', '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
++    wiktionary(word || text, lang)
+ }
+ </script>

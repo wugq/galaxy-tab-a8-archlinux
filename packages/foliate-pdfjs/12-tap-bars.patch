@@ -1,0 +1,90 @@
+Show the bars with a tap in the middle.
+
+--- a/src/book-viewer.js
++++ b/src/book-viewer.js
+@@ -154,6 +154,7 @@
+         'external-link': { param_types: [GObject.TYPE_JSOBJECT] },
+         'selection': { param_types: [GObject.TYPE_JSOBJECT] },
+         'create-overlay': { param_types: [GObject.TYPE_JSOBJECT] },
++        'tap': { param_types: [GObject.TYPE_JSOBJECT] },
+         'add-annotation': { param_types: [GObject.TYPE_JSOBJECT] },
+         'delete-annotation': { param_types: [GObject.TYPE_JSOBJECT] },
+         'show-image': { param_types: [GObject.TYPE_JSOBJECT] },
+@@ -648,8 +649,17 @@
+         this._bookmark_button.connect('clicked', autohideHeaderbar.hide)
+         this._navbar.connect('closed', autohideNavbar.hide)
+         this._navbar.connect('opened', autohideNavbar.show)
++        // a tap in the middle of the page shows the bars, and the next one hides them
++        let wereShown = false
++        this._view.connect('tap', () => {
++            if (wereShown) return
++            autohideHeaderbar.show()
++            autohideNavbar.show()
++        })
+         this._view.webView.add_controller(utils.connect(new Gtk.GestureClick(), {
+             'pressed': () => {
++                wereShown = this._headerbar_revealer.reveal_child
++                    && this._navbar_revealer.reveal_child
+                 autohideHeaderbar.hide()
+                 autohideNavbar.hide()
+             },
+--- a/src/reader/reader.js
++++ b/src/reader/reader.js
+@@ -236,6 +236,7 @@
+ class Reader {
+     #footnoteHandler = new FootnoteHandler()
+     #selections = new WeakMap()
++    #isTap = false
+     style = {
+         spacing: 1.4,
+         justify: true,
+@@ -299,6 +300,7 @@
+         this.#handleEvents()
+         await this.view.open(this.book)
+         document.body.append(this.view)
++        this.#handleTaps(document)
+         this.sectionFractions = this.view.getSectionFractions()
+     }
+     setAppearance({ style, layout, autohideCursor }) {
+@@ -358,6 +360,7 @@
+             emit({ type: 'create-overlay', ...e.detail }))
+         this.view.addEventListener('show-annotation', e => {
+             const { value, index, range } = e.detail
++            this.#isTap = false
+             const pos = getPosition(range)
+             this.#showAnnotation({ index, range, value, pos })
+         })
+@@ -399,6 +402,7 @@
+                 .catch(e => console.error(e)))
+ 
+         this.#selections.set(doc, new TouchSelection(doc, this))
++        this.#handleTaps(doc)
+         const onSelect = e => {
+             if (e.pointerType === 'touch') return
+             const sel = doc.getSelection()
+@@ -416,6 +420,25 @@
+         doc.addEventListener('pointerup', onSelect)
+         doc.addEventListener('touch-selection', onSelect)
+     }
++    // A tap that is not at the sides and hits nothing else is reported, to show the bars.
++    #handleTaps(doc) {
++        let isTouch
++        doc.addEventListener('pointerdown', e => isTouch = e.pointerType === 'touch', true)
++        // WebKitGTK sends the click of a finger as one of the mouse
++        doc.addEventListener('click', e => {
++            const frame = doc.defaultView.frameElement?.getBoundingClientRect()
++            const x = (frame ? frame.left + e.clientX * frame.width / doc.defaultView.innerWidth
++                : e.clientX) / innerWidth
++            if (!isTouch || x < .2 || x > .8
++            || e.target.closest?.('a, button, input, select, textarea, label, summary, audio, video, dialog'))
++                return
++            // a highlight takes it away
++            this.#isTap = true
++            setTimeout(() => {
++                if (this.#isTap && !e.defaultPrevented) emit({ type: 'tap' })
++            })
++        })
++    }
+     // a selection by touch stays when the popover is closed, so that the handles can be used
+     get isSelecting() {
+         return this.view.renderer.getContents().some(({ doc }) => this.#selections.get(doc)?.isShown)

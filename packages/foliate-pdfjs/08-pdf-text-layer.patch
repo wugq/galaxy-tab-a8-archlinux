@@ -1,0 +1,22 @@
+Build the text layer of a PDF page before it is put into the document.
+
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -150,12 +150,16 @@
+ }
+ 
+ const renderLayers = async (page, doc, viewport) => {
+-    const container = doc.querySelector('.textLayer')
++    // Outside of the document until it is complete: WebKit would do the layout of all words
++    // again for each piece of the text.
++    const container = doc.createElement('div')
++    container.className = 'textLayer'
+     const textLayer = new pdfjsLib.TextLayer({
+         textContentSource: await page.streamTextContent(),
+         container, viewport,
+     })
+     await textLayer.render()
++    doc.querySelector('.textLayer').replaceWith(container)
+ 
+     // hide "offscreen" canvases appended to docuemnt when rendering text layer
+     // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58

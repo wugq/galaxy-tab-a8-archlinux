@@ -1,0 +1,499 @@
+Show PDF files in one column with the setting Scrolled Mode.
+
+--- a/src/foliate-js/pdf.js
++++ b/src/foliate-js/pdf.js
+@@ -25,7 +25,7 @@
+     const root = doc.documentElement
+     let timer, task, scale, base, detail, generation = 0
+     let retries = 0
+-    renderLayers(page, doc, viewport).catch(e => console.warn(e))
++    const layers = renderLayers(page, doc, viewport).catch(e => console.warn(e))
+ 
+     const draw = async (density, x, y, w, h, id) => {
+         // Fonts are installed in the parent document.
+@@ -137,7 +137,9 @@
+             root.style.transform = `scale(${scale})`
+             schedule()
+         },
+-        move: () => schedule(),
++        layers,
++        // the first image is still being drawn, and the visible part after it
++        move: () => base && schedule(),
+         close() {
+             generation++
+             clearTimeout(timer)
+@@ -236,6 +238,7 @@
+             painter.zoom(scale)
+         },
+         onMove: () => painter?.move(),
++        ready: () => painter?.layers,
+         unload: () => {
+             URL.revokeObjectURL(src)
+             painter?.close()
+@@ -295,6 +298,7 @@
+     book.sections = Array.from({ length: pdf.numPages }, (_, i) => ({
+         id: i,
+         load: async () => renderPage(await pdf.getPage(i + 1)),
++        getSize: async () => (await pdf.getPage(i + 1)).getViewport({ scale: 1 }),
+         size: 1000,
+     }))
+     book.isExternal = uri => /^\w+:/i.test(uri)
+--- a/src/foliate-js/pdf-view.js
++++ b/src/foliate-js/pdf-view.js
+@@ -0,0 +1,432 @@
++// The renderer for PDF files. It shows them in pages or, when the attribute `flow` is
++// `scrolled`, in one column. The pages are those of `fixed-layout.js`; the column has only
++// the pages near the visible area in the document.
++import './fixed-layout.js'
++
++// between pages, as a fraction of their width
++const GAP = .01
++// pages are loaded this far from the visible area, and removed twice as far, in heights of it
++const MARGIN = .5
++// wait until the scrolling is this slow, in milliseconds
++const SETTLE_TIME = 100
++// between a destination and the edge, as a fraction of the page width without zoom
++const INSET = .02
++
++const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
++
++class PDFScroller extends HTMLElement {
++    #root = this.attachShadow({ mode: 'closed' })
++    #column = document.createElement('div')
++    #observer = new ResizeObserver(() => this.#layout())
++    #sections = []
++    // heights of the pages, and the place of each, as fractions of the page width
++    #ratios = []
++    #tops = [0]
++    #pages = new Map()
++    #scaleFactor = 1
++    #width = 0
++    #viewHeight = 0
++    // what is at the top left corner: a page, and fractions of its width
++    #corner = { index: 0, x: 0, y: 0 }
++    #held
++    #chosen
++    #timer
++    #lastTop = 0
++    #navigation = 0
++    #isOpen = false
++    #isDestroyed = false
++    constructor() {
++        super()
++        const sheet = new CSSStyleSheet()
++        this.#root.adoptedStyleSheets = [sheet]
++        sheet.replaceSync(`
++        :host {
++            display: block;
++            width: 100%;
++            height: 100%;
++            overflow: auto;
++            overflow-anchor: none;
++        }
++        #column { position: relative; margin: 0 auto; overflow: hidden; }
++        #column > div { position: absolute; left: 0; width: 100%; background: #fff; overflow: hidden; }
++        iframe { border: 0; display: block; }`)
++        this.#column.id = 'column'
++        this.#root.append(this.#column)
++        this.#observer.observe(this)
++        this.addEventListener('scroll', () => this.#onScroll(), { passive: true })
++    }
++    attributeChangedCallback(_, __, value) {
++        this.#scaleFactor = parseFloat(value) || 1
++        this.#layout(true)
++        this.#release()
++    }
++    static observedAttributes = ['scale-factor']
++    open(book) {
++        this.#sections = book.sections
++        this.#ratios = book.sections.map(() => Math.SQRT2)
++        this.#sum()
++        this.#measure().catch(e => console.warn(e))
++    }
++    #sum() {
++        let top = 0
++        this.#tops = [0, ...this.#ratios.map(ratio => top += ratio + GAP)]
++    }
++    // The first page stands for those that are not known yet, as in the viewer of Mozilla.
++    async #measure() {
++        const getRatio = async index => {
++            const { width, height } = await this.#sections[index].getSize()
++            return height / width
++        }
++        this.#ratios.fill(await getRatio(0))
++        this.#sum()
++        this.#layout(true)
++        for (let i = 1; i < this.#sections.length; i += 50) {
++            const ratios = await Promise.all(this.#sections.slice(i, i + 50)
++                .map((_, j) => getRatio(i + j).catch(() => this.#ratios[i + j])))
++            if (this.#isDestroyed) return
++            if (ratios.every((ratio, j) => Math.abs(ratio - this.#ratios[i + j]) < 1e-4)) continue
++            this.#ratios.splice(i, ratios.length, ...ratios)
++            this.#sum()
++            this.#layout(true)
++        }
++    }
++    #findPage(y) {
++        let low = 0, high = this.#sections.length - 1
++        while (low < high) {
++            const middle = Math.ceil((low + high) / 2)
++            if (this.#tops[middle] <= y) low = middle
++            else high = middle - 1
++        }
++        return low
++    }
++    // `scrollLeft` and `scrollTop` are rounded in WebKit, the rectangles are not
++    #getScroll() {
++        const view = this.getBoundingClientRect(), column = this.#column.getBoundingClientRect()
++        return { x: view.left - column.left, y: view.top - column.top,
++            width: this.clientWidth, height: view.height }
++    }
++    #layout(force) {
++        const { width, height } = this.getBoundingClientRect()
++        if (!width || !height || !this.#sections.length) return
++        const pageWidth = this.clientWidth * this.#scaleFactor
++        if (!force && pageWidth === this.#width && height === this.#viewHeight) return
++        this.#width = pageWidth
++        this.#viewHeight = height
++        this.#column.style.width = `${pageWidth}px`
++        this.#column.style.height = `${this.#tops.at(-1) * pageWidth}px`
++        for (const [index, page] of this.#pages) this.#place(index, page)
++        this.#scrollToCorner(this.#corner)
++        this.#update()
++    }
++    #place(index, page) {
++        const ratio = this.#ratios[index]
++        page.element.style.top = `${this.#tops[index] * this.#width}px`
++        page.element.style.height = `${ratio * this.#width}px`
++        if (!page.doc) return
++        const scale = this.#width / page.width
++        Object.assign(page.iframe.style,
++            { width: `${this.#width}px`, height: `${page.height * scale}px` })
++        if (page.scale !== scale || page.density !== devicePixelRatio) {
++            page.scale = scale
++            page.density = devicePixelRatio
++            page.source.onZoom({ doc: page.doc, scale })
++        }
++    }
++    #scrollToCorner(corner) {
++        this.#corner = corner
++        this.scrollTo(corner.x * this.#width, (this.#tops[corner.index] + corner.y) * this.#width)
++        this.#lastTop = this.scrollTop
++    }
++    #readCorner() {
++        const { x, y } = this.#getScroll()
++        const index = this.#findPage(y / this.#width)
++        this.#corner = { index, x: Math.max(0, x / this.#width), y: y / this.#width - this.#tops[index] }
++    }
++    #onScroll() {
++        // the size has changed, and the new layout is still to come
++        if (this.getBoundingClientRect().height !== this.#viewHeight
++        || Math.abs(this.clientWidth * this.#scaleFactor - this.#width) > .1) return
++        this.#readCorner()
++        this.#update(true)
++    }
++    #update(isMoving) {
++        const { y, height } = this.#getScroll()
++        const find = distance => [this.#findPage((y - distance * height) / this.#width),
++            this.#findPage((y + (1 + distance) * height) / this.#width)]
++        const [first, last] = find(2 * MARGIN)
++        for (const [index, page] of this.#pages)
++            if (index < first || index > last) this.#remove(index, page)
++        for (let i = first; i <= last; i++) if (!this.#pages.has(i)) {
++            const element = document.createElement('div')
++            element.part = 'filter'
++            this.#column.append(element)
++            const page = { element }
++            this.#pages.set(i, page)
++            this.#place(i, page)
++        }
++        // pages that rush past stay empty
++        const top = this.scrollTop
++        if (!isMoving || Math.abs(top - this.#lastTop) < height / 10) {
++            const [first, last] = find(MARGIN)
++            const current = this.#findPage(y / this.#width)
++            for (const i of Array.from({ length: last - first + 1 }, (_, i) => first + i)
++                .sort((a, b) => Math.abs(a - current) - Math.abs(b - current))) this.#load(i)
++        }
++        this.#lastTop = top
++        clearTimeout(this.#timer)
++        this.#timer = setTimeout(() => this.#settle(isMoving), SETTLE_TIME)
++    }
++    #settle(hasMoved) {
++        if (this.#held) return
++        this.#lastTop = this.scrollTop
++        if (hasMoved) {
++            this.#update()
++            this.#report('scroll')
++        }
++        for (const { source, doc } of this.#pages.values()) if (doc) source.onMove()
++    }
++    #load(index) {
++        const page = this.#pages.get(index)
++        return page.loading ??= this.#loadPage(index, page).catch(e => {
++            console.error(e)
++            page.loading = null
++        })
++    }
++    async #loadPage(index, page) {
++        const section = this.#sections[index]
++        const [source, { width, height }] = await Promise.all([section.load(), section.getSize()])
++        if (page.isRemoved) return source.unload()
++        Object.assign(page, { source, width, height })
++        const iframe = document.createElement('iframe')
++        // `allow-scripts` as in `fixed-layout.js`
++        iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
++        iframe.setAttribute('scrolling', 'no')
++        page.iframe = iframe
++        await new Promise(resolve => {
++            page.resolve = resolve
++            iframe.addEventListener('load', resolve, { once: true })
++            iframe.src = source.src
++            page.element.append(iframe)
++        })
++        if (page.isRemoved) return
++        page.doc = iframe.contentDocument
++        this.dispatchEvent(new CustomEvent('load', { detail: { doc: page.doc, index } }))
++        this.#place(index, page)
++    }
++    #remove(index, page) {
++        page.isRemoved = true
++        page.source?.unload()
++        page.element.remove()
++        page.resolve?.()
++        this.#pages.delete(index)
++    }
++    get index() {
++        // the page that ends at the top edge does not count
++        const { height } = this.getBoundingClientRect()
++        const { index, y } = this.#corner
++        const rest = (this.#ratios[index] - y) * this.#width
++        return rest < height / 50 ? Math.min(index + 1, this.#sections.length - 1) : index
++    }
++    // the first words that are visible
++    #getRange(index) {
++        const page = this.#pages.get(index)
++        if (!page?.doc) return null
++        const top = this.getBoundingClientRect().top - page.element.getBoundingClientRect().top
++        if (top <= 0) return null
++        let found, best = Infinity
++        for (const span of page.doc.querySelectorAll('span')) {
++            const y = span.firstChild?.nodeType === 3 ? span.getBoundingClientRect().top : NaN
++            if (y >= top - 2 && y < best) [found, best] = [span.firstChild, y]
++        }
++        if (!found) return null
++        const range = page.doc.createRange()
++        range.setStart(found, 0)
++        range.collapse(true)
++        return range
++    }
++    #report(reason) {
++        const { index } = this
++        const ratio = this.#ratios[index]
++        if (this.#chosen?.index !== index) this.#chosen = null
++        const y = index === this.#corner.index ? this.#corner.y : 0
++        this.dispatchEvent(new CustomEvent('relocate', { detail: {
++            reason, index, range: this.#getRange(index), tocItem: this.#chosen?.tocItem,
++            fraction: Math.max(0, Math.min(1, y / ratio)),
++            size: Math.min(1, this.#viewHeight / this.#width / ratio),
++        } }))
++    }
++    async goTo(target) {
++        const navigation = ++this.#navigation
++        const { index, position, anchor, tocItem, select } = await target
++        const ratio = this.#ratios[index]
++        if (navigation !== this.#navigation || ratio == null) return
++        const inset = INSET / this.#scaleFactor
++        const move = (x, y) => {
++            // sideways only where it is needed, so that the column does not jump
++            const width = this.clientWidth / this.#width, left = this.#corner.x
++            this.#scrollToCorner({ index, y,
++                x: x == null || x > left && x < left + width * .8 ? left : Math.max(0, x - inset) })
++            this.#update()
++        }
++        if (position) move(position[0], position[1] * ratio - inset)
++        else move(null, typeof anchor === 'number' ? anchor * ratio : 0)
++        this.#chosen = tocItem ? { index, tocItem } : null
++        if (typeof anchor === 'function') {
++            // words are only there after the page has been loaded
++            const page = this.#pages.get(index)
++            await this.#load(index)
++            await Promise.race([page.source?.ready?.(), wait(3000)])
++            if (navigation !== this.#navigation || page.isRemoved || !page.doc) return
++            try {
++                const range = anchor(page.doc)
++                const rect = range?.getBoundingClientRect?.()
++                if (rect?.height) move(rect.left / this.#width, rect.top / this.#width
++                    - (select ? this.#viewHeight / this.#width / 3 : 0))
++                if (select && range.startContainer) {
++                    const selection = page.doc.getSelection()
++                    selection.removeAllRanges()
++                    selection.addRange(range)
++                }
++            } catch (e) {
++                console.warn(e)
++            }
++        }
++        this.#isOpen = true
++        this.#report()
++    }
++    #turn(direction, distance) {
++        if (!this.#isOpen) return this.goTo({ index: 0 })
++        this.#navigation++
++        // some lines stay visible
++        const { x, y, height } = this.#getScroll()
++        // not scrollBy(): WebKitGTK divides that distance by the zoom level
++        this.scrollTo(x, y + direction * (distance ?? height * .9))
++    }
++    next(distance) {
++        return this.#turn(1, distance)
++    }
++    prev(distance) {
++        return this.#turn(-1, distance)
++    }
++    // As in `fixed-layout.js`: the place under the fingers stays where it is.
++    #getPoint([x, y]) {
++        const { left, top, width, height } = this.getBoundingClientRect()
++        return [left + x * width, top + y * height]
++    }
++    holdPosition(position) {
++        this.#release()
++        if (!this.#width) return
++        const [x, y] = this.#getPoint(position)
++        const { left, top } = this.#column.getBoundingClientRect()
++        this.#held = { position, start: [x, y], left, top,
++            x: (x - left) / this.#width, y: (y - top) / this.#width }
++    }
++    previewZoom({ scale, position }) {
++        const held = this.#held
++        if (!held) return
++        held.position = position
++        const [x, y] = this.#getPoint(position)
++        const [x0, y0] = held.start
++        for (const [index, { element }] of this.#pages) {
++            element.style.transformOrigin = `${x0 - held.left}px ${
++                y0 - held.top - this.#tops[index] * this.#width}px`
++            element.style.transform = `translate(${x - x0}px, ${y - y0}px) scale(${scale})`
++        }
++    }
++    #release() {
++        const held = this.#held
++        if (!held) return
++        this.#held = null
++        for (const { element } of this.#pages.values()) element.style.transform = ''
++        const view = this.getBoundingClientRect(), [x, y] = this.#getPoint(held.position)
++        this.scrollTo(held.x * this.#width - x + view.left, held.y * this.#width - y + view.top)
++        this.#readCorner()
++        this.#update()
++    }
++    getContents() {
++        const { index } = this
++        return Array.from(this.#pages, ([index, { doc }]) => ({ index, doc }))
++            .filter(({ doc }) => doc)
++            .sort((a, b) => Math.abs(a.index - index) - Math.abs(b.index - index))
++    }
++    destroy() {
++        this.#isDestroyed = true
++        this.#navigation++
++        clearTimeout(this.#timer)
++        this.#observer.disconnect()
++        for (const [index, page] of this.#pages) this.#remove(index, page)
++    }
++}
++
++customElements.define('foliate-pdf-scroller', PDFScroller)
++
++// Passes everything on to one of the two, and changes them when `flow` changes.
++class PDFView extends HTMLElement {
++    #book
++    #target
++    renderer
++    #start() {
++        const isScrolled = this.getAttribute('flow') === 'scrolled'
++        this.renderer = document.createElement(isScrolled ? 'foliate-pdf-scroller' : 'foliate-fxl')
++        for (const { name, value } of this.attributes)
++            if (name !== 'style') this.renderer.setAttribute(name, value)
++        for (const type of ['load', 'relocate', 'create-overlayer'])
++            this.renderer.addEventListener(type, ({ detail }) =>
++                this.dispatchEvent(new CustomEvent(type, { detail })))
++        this.renderer.open(this.#book)
++        this.replaceChildren(this.renderer)
++    }
++    setAttribute(name, value) {
++        const old = this.getAttribute(name)
++        super.setAttribute(name, value)
++        if (!this.renderer) return
++        if (name !== 'flow' || (old === 'scrolled') === (value === 'scrolled'))
++            return this.renderer.setAttribute(name, value)
++        const { index } = this.renderer
++        this.renderer.destroy()
++        this.#start()
++        // it may have been changed before the first page was there
++        const target = index >= 0 && this.#target ? { index } : this.#target
++        if (target) this.renderer.goTo(target).catch(e => console.error(e))
++    }
++    removeAttribute(name) {
++        super.removeAttribute(name)
++        this.renderer?.removeAttribute(name)
++    }
++    open(book) {
++        this.#book = book
++        this.style.display = 'contents'
++        this.#start()
++    }
++    goTo(target) {
++        this.#target = target
++        return this.renderer.goTo(target)
++    }
++    get index() {
++        return this.renderer.index
++    }
++    next(distance) {
++        this.#target ??= { index: 0 }
++        return this.renderer.next(distance)
++    }
++    prev(distance) {
++        return this.renderer.prev(distance)
++    }
++    scrollBy(...args) {
++        return this.renderer.scrollBy(...args)
++    }
++    holdPosition(position) {
++        this.renderer.holdPosition(position)
++    }
++    previewZoom(params) {
++        this.renderer.previewZoom(params)
++    }
++    getContents() {
++        return this.renderer.getContents()
++    }
++    destroy() {
++        this.renderer?.destroy()
++    }
++}
++
++customElements.define('foliate-pdf', PDFView)
+--- a/src/foliate-js/view.js
++++ b/src/foliate-js/view.js
+@@ -249,7 +249,10 @@
+         }
+ 
+         this.isFixedLayout = this.book.rendition?.layout === 'pre-paginated'
+-        if (this.isFixedLayout) {
++        if (book.type === 'application/pdf') {
++            await import('./pdf-view.js')
++            this.renderer = document.createElement('foliate-pdf')
++        } else if (this.isFixedLayout) {
+             await import('./fixed-layout.js')
+             this.renderer = document.createElement('foliate-fxl')
+         } else {
+--- a/src/gresource.xml
++++ b/src/gresource.xml
+@@ -50,6 +50,7 @@
+     <file>foliate-js/epubcfi.js</file>
+     <file>foliate-js/fb2.js</file>
+     <file>foliate-js/fixed-layout.js</file>
++    <file>foliate-js/pdf-view.js</file>
+     <file>foliate-js/footnotes.js</file>
+     <file>foliate-js/mobi.js</file>
+     <file>foliate-js/opds.js</file>

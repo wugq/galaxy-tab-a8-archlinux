@@ -2,7 +2,7 @@
 
 pkgname=foliate-pdfjs
 pkgver=3.3.0
-pkgrel=2
+pkgrel=3
 pkgdesc='E-book reader Foliate with zoomable PDF.js pages'
 arch=(any)
 url='https://johnfactotum.github.io/foliate/'
@@ -36,6 +36,15 @@ source=(
   05-pdf-pinch.patch
   06-slider-marks.patch
   07-outline-selection.patch
+  08-pdf-text-layer.patch
+  09-pdf-scrolling.patch
+  10-pdf-highlights.patch
+  11-touch-selection.patch
+  12-tap-bars.patch
+  13-scrolled-pdf.patch
+  14-lookup.patch
+  15-selection-menu.patch
+  16-highlight-menu.patch
 )
 sha256sums=(
   09d0cc0a34426a2e57af25d67147dfe9b77ebf638a5a041b9f5c42499c4db672
@@ -46,6 +55,15 @@ sha256sums=(
   47a9725fa317330f0763e70bc6ad4c04ef73a8d11d73b0dac18715028a73e361
   099727cd35894e763e0bba97086dc55d52cd4c78ec9fb0061a7c2ef0a0e7be1f
   09a7dbcf4a6d940766105e08dbfb228c8b07966088f9e1b396ef60fef8146d30
+  917affb29e8083625ac36a728f27cfb3bf968d2caa0b740a4d8311d7fdb38ef8
+  77a8bd5eaf1b751437ab1eb9acd1c08615bb230299d8650785fd39feacf77197
+  394a9d4992cc617d60e89516960cc9a5c36fdce8d074d574ba91418db3e48219
+  8ea51b7b8aee5531dde615a6e0e708dbdeb676abf3a840f1cfb541a9d206aee8
+  55428fead9f312bb389a304eca7ed9a9b3fbefb030cd3022cad8f59b939ed267
+  5a50708407873239258f1a0abe9a9941e885bdabcaf8e3677ff66fd5f00b1eba
+  548414c123e4352908aa2bcdd4748a9aa8a4bfbee69526a0ba987d18bc23cb2a
+  29197a2324819bbe2e70564f7125fc462d563cf162340ea9330999b7a679cabe
+  bce628b4441edaac2829dbfc8a5fa5e2bcd07169baa4dbec62f4e9df41c4539d
 )
 
 prepare() {

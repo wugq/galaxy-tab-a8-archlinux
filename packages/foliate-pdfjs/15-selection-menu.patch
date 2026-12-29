@@ -1,0 +1,37 @@
+Remove Wikipedia and Print from the selection menu.
+
+--- a/src/selection-tools.js
++++ b/src/selection-tools.js
+@@ -42,19 +42,6 @@
+             lang: getLanguage(lang),
+         }),
+     },
+-    'wikipedia': {
+-        label: _('Wikipedia'),
+-        uri: 'foliate-selection-tool:///selection-tools/wikipedia.html',
+-        run: (__, { text, lang }) => ({
+-            msg: {
+-                footer: _('From <a id="link">Wikipedia</a>, released under the <a href="https://en.wikipedia.org/wiki/Wikipedia:Text_of_the_Creative_Commons_Attribution-ShareAlike_4.0_International_License">CC BY-SA License</a>.'),
+-                error: _('No Definitions Found'),
+-                errorAction: _('Search on Wikipedia'),
+-            },
+-            text,
+-            lang: getLanguage(lang),
+-        }),
+-    },
+     'translate': {
+         label: _('Translate'),
+         uri: 'foliate-selection-tool:///selection-tools/translate.html',
+--- a/src/ui/selection-popover.ui
++++ b/src/ui/selection-popover.ui
+@@ -40,10 +40,6 @@
+       <attribute name="label" translatable="yes">Copy Identifier</attribute>
+       <attribute name="action">selection.copy-cfi</attribute>
+     </item>
+-    <item>
+-      <attribute name="label" translatable="yes">Print Selection…</attribute>
+-      <attribute name="action">selection.print</attribute>
+-    </item>
+   </section>
+ </menu>
+ <template class="FoliateSelectionPopover" parent="GtkPopoverMenu">

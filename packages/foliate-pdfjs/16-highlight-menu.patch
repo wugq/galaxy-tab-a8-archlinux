@@ -1,0 +1,331 @@
+Choose the colour of a highlight in the selection menu, with buttons for a finger.
+
+--- a/src/annotations.js
++++ b/src/annotations.js
+@@ -503,6 +503,40 @@
+     }
+ })
+ 
++// the usual styles as buttons that are large enough for a finger
++export const AnnotationColorBar = GObject.registerClass({
++    GTypeName: 'FoliateAnnotationColorBar',
++    Signals: {
++        'color-changed': { param_types: [GObject.TYPE_STRING] },
++    },
++}, class extends Gtk.Box {
++    #buttons = new Map()
++    constructor(params) {
++        super(params)
++        this.halign = Gtk.Align.CENTER
++        for (const [color, label] of [
++            ['yellow', _('Yellow')], ['orange', _('Orange')], ['red', _('Red')],
++            ['magenta', _('Magenta')], ['aqua', _('Aqua')], ['lime', _('Lime')],
++            ['underline', _('Underline')],
++        ]) {
++            const icon = colorImageIcons[color]
++            const button = utils.connect(new Gtk.Button({
++                child: icon ? new Gtk.Image({ icon_name: icon })
++                    : utils.addStyle(new Gtk.Box(), `box { background: ${color}; }`),
++                tooltip_text: label,
++            }), { 'clicked': () => this.emit('color-changed', color) })
++            utils.addClass(button, 'flat', 'annotation-color')
++            this.#buttons.set(color, button)
++            this.append(button)
++        }
++    }
++    select(color) {
++        for (const [value, button] of this.#buttons)
++            if (value === color) button.add_css_class('selected')
++            else button.remove_css_class('selected')
++    }
++})
++
+ export const AnnotationPopover = GObject.registerClass({
+     GTypeName: 'FoliateAnnotationPopover',
+     Template: pkg.moduleuri('ui/annotation-popover.ui'),
+@@ -514,7 +548,7 @@
+         'select-annotation': {},
+         'color-changed': { param_types: [GObject.TYPE_STRING] },
+     },
+-    InternalChildren: ['stack', 'button', 'text-view', 'drop-down'],
++    InternalChildren: ['stack', 'button', 'text-view', 'drop-down', 'color-bar'],
+ }, class extends Gtk.Popover {
+     #isAddingNote
+     constructor(params) {
+@@ -524,11 +558,14 @@
+         }))
+ 
+         this._drop_down.selectColor(this.annotation.color)
++        this._color_bar.select(this.annotation.color)
++        this._color_bar.connect('color-changed', (_, color) => this._drop_down.selectColor(color))
+         this._text_view.buffer.text = this.annotation.note
+         this.#updateStack()
+ 
+         this._drop_down.connect('color-changed', (_, color) => {
+             this.annotation.set_property('color', color)
++            this._color_bar.select(color)
+             this.emit('color-changed', color)
+         })
+         this._text_view.buffer.connect('changed', buffer => {
+--- a/src/app.js
++++ b/src/app.js
+@@ -250,6 +250,24 @@
+                 border-radius: 9999px;
+             }
+ 
++            .touch-menu modelbutton {
++                min-height: 42px;
++            }
++            .touch-menu button {
++                min-height: 32px;
++                min-width: 32px;
++            }
++            .annotation-color {
++                border-radius: 9999px;
++                padding: 6px;
++            }
++            .annotation-color > box {
++                border-radius: 9999px;
++                box-shadow: inset 0 0 0 1px alpha(black, .2);
++            }
++            .annotation-color.selected {
++                box-shadow: inset 0 0 0 2px @accent_bg_color;
++            }
+             checkbutton.theme-selector {
+                 padding: 0;
+                 min-height: 44px;
+--- a/src/book-viewer.js
++++ b/src/book-viewer.js
+@@ -460,6 +460,7 @@
+     goToFraction(x) { return this.#exec('reader.view.goToFraction', x) }
+     select(x) { return this.#exec('reader.view.select', x) }
+     deselect() { return this.#exec('reader.deselect') }
++    clearSelection() { return this.#exec('reader.clearSelection') }
+     getTOCItemOf(x) { return this.#exec('reader.view.getTOCItemOf', x) }
+     prev() { return this.#exec('reader.view.prev') }
+     next() { return this.#exec('reader.view.next') }
+@@ -556,6 +557,7 @@
+     #book
+     #cover
+     #data
++    #shouldAddNote = false
+     constructor(params) {
+         super(params)
+         utils.connect(this._view, {
+@@ -919,6 +921,8 @@
+             })
+             popover.connect('closed', () => resolve())
+             this._view.showPopover(popover, point, dir)
++            if (this.#shouldAddNote) popover.addNote()
++            this.#shouldAddNote = false
+         })
+         return new Promise(resolve => {
+             let resolved
+@@ -927,8 +931,9 @@
+                 'copy': () => resolve('copy'),
+                 'copy-cfi': () => utils.setClipboardText(value, this.root),
+                 'copy-citation': () => resolve('copy-citation'),
+-                'highlight': () => {
++                'note': () => {
+                     resolved = true
++                    this.#shouldAddNote = true
+                     const annotation = this.#data.annotations.get(value)
+                     // NOTE: `content` is the `Range.toString()`
+                     // whereas `text` is the `Selection.toString()`;
+@@ -939,7 +944,10 @@
+                         value, text: content,
+                         color: this.highlight_color,
+                         created: new Date().toISOString(),
+-                    }).then(() => resolve('highlight'))
++                    }).then(() => {
++                        resolve('highlight')
++                        this._view.clearSelection()
++                    })
+                 },
+                 'search': () => {
+                     this._search_entry.text = content
+@@ -951,6 +959,15 @@
+                 'speak-from-here': () => resolve('speak-from-here'),
+             }))
+             utils.connect(popover, {
++                'color-chosen': (_, color) => {
++                    this.highlight_color = color
++                    const annotation = this.#data.annotations.get(value)
++                    if (annotation) annotation.set_property('color', color)
++                    else this.#data.addAnnotation({
++                        value, text: content, color, created: new Date().toISOString(),
++                    })
++                    this._view.clearSelection()
++                },
+                 'show-popover': (_, popover) =>
+                     this._view.showPopover(popover, point, dir),
+                 'run-tool': () => ({ text, lang }),
+--- a/src/foliate-js/touch-selection.js
++++ b/src/foliate-js/touch-selection.js
+@@ -4,7 +4,7 @@
+ const PRESS_TIME = 450
+ // a finger is never quite still, in CSS pixels at a zoom level of 1
+ const SLOP = 10
+-const HANDLE_SIZE = 22
++export const HANDLE_SIZE = 22
+ // the mouse events that WebKit makes from a touch come after it
+ const MOUSE_DELAY = 400
+ 
+--- a/src/reader/reader.js
++++ b/src/reader/reader.js
+@@ -1,7 +1,7 @@
+ import { makeBook, NotFoundError, UnsupportedTypeError } from '../foliate-js/view.js'
+ import { Overlayer } from '../foliate-js/overlayer.js'
+ import { FootnoteHandler } from '../foliate-js/footnotes.js'
+-import { TouchSelection, getText } from '../foliate-js/touch-selection.js'
++import { TouchSelection, HANDLE_SIZE, getText } from '../foliate-js/touch-selection.js'
+ import { toPangoMarkup } from './markup.js'
+ 
+ const format = {}
+@@ -412,6 +412,9 @@
+             if (e.type === 'pointerup')
+                 doc.addEventListener('click', e => e.stopPropagation(), { capture: true, once: true })
+             const pos = getPosition(range)
++            // the menu does not cover the handles
++            if (e.type !== 'pointerup' && pos.dir === 'down')
++                pos.point.y += HANDLE_SIZE / this.scaleFactor
+             const value = this.view.getCFI(index, range)
+             const lang = getLang(range.commonAncestorContainer)
+             const text = sel.toString()
+--- a/src/selection-tools.js
++++ b/src/selection-tools.js
+@@ -7,6 +7,7 @@
+ 
+ import * as utils from './utils.js'
+ import { WebView } from './webview.js'
++import './annotations.js'
+ import { locales, matchLocales } from './format.js'
+ 
+ const getLanguage = lang => {
+@@ -120,13 +121,16 @@
+     Signals: {
+         'show-popover': { param_types: [Gtk.Popover.$gtype] },
+         'run-tool': { return_type: GObject.TYPE_JSOBJECT },
++        'color-chosen': { param_types: [GObject.TYPE_STRING] },
+     },
++    InternalChildren: ['color-bar'],
+ }, class extends Gtk.PopoverMenu {
+     constructor(params) {
+         super(params)
+-        const model = this.menu_model
+-        const section = new Gio.Menu()
+-        model.insert_section(1, null, section)
++        this._color_bar.connect('color-changed', (_, color) => {
++            this.emit('color-chosen', color)
++            this.popdown()
++        })
+ 
+         const group = new Gio.SimpleActionGroup()
+         this.insert_action_group('selection-tools', group)
+@@ -141,7 +145,6 @@
+                 this.emit('show-popover', popover)
+             })
+             group.add_action(action)
+-            section.append(tool.label, `selection-tools.${name}`)
+         }
+     }
+ })
+--- a/src/ui/annotation-popover.ui
++++ b/src/ui/annotation-popover.ui
+@@ -4,6 +4,12 @@
+     <child>
+       <object class="GtkBox">
+         <property name="orientation">vertical</property>
++        <style><class name="touch-menu"/></style>
++        <child>
++          <object class="FoliateAnnotationColorBar" id="color-bar">
++            <property name="margin-bottom">6</property>
++          </object>
++        </child>
+         <child>
+           <object class="GtkBox">
+             <property name="spacing">6</property>
+--- a/src/ui/selection-popover.ui
++++ b/src/ui/selection-popover.ui
+@@ -2,47 +2,55 @@
+ <interface>
+ <menu id="selection-menu">
+   <section>
+-    <attribute name="display-hint">horizontal-buttons</attribute>
+     <item>
+-      <attribute name="label" translatable="yes">Copy</attribute>
+-      <attribute name="action">selection.copy</attribute>
+-      <attribute name="verb-icon">edit-copy-symbolic</attribute>
+-    </item>
+-    <item>
+-      <attribute name="label" translatable="yes">Highlight</attribute>
+-      <attribute name="action">selection.highlight</attribute>
+-      <attribute name="verb-icon">document-edit-symbolic</attribute>
+-    </item>
+-    <item>
+-      <attribute name="label" translatable="yes">Find</attribute>
+-      <attribute name="action">selection.search</attribute>
+-      <attribute name="verb-icon">edit-find-symbolic</attribute>
++      <attribute name="custom">colors</attribute>
+     </item>
+   </section>
+   <section>
+-    <!--
+     <item>
+-      <attribute name="label" translatable="yes">Speak</attribute>
+-      <attribute name="action">selection.speak</attribute>
++      <attribute name="label" translatable="yes">Add Note…</attribute>
++      <attribute name="action">selection.note</attribute>
+     </item>
+-    -->
+     <item>
+-      <attribute name="label" translatable="yes">Speak from Here</attribute>
+-      <attribute name="action">selection.speak-from-here</attribute>
++      <attribute name="label" translatable="yes">Translate</attribute>
++      <attribute name="action">selection-tools.translate</attribute>
+     </item>
+-  </section>
+-  <section>
+     <item>
+-      <attribute name="label" translatable="yes">Copy with Citation</attribute>
+-      <attribute name="action">selection.copy-citation</attribute>
++      <attribute name="label" translatable="yes">Dictionary</attribute>
++      <attribute name="action">selection-tools.dictionary</attribute>
+     </item>
+     <item>
+-      <attribute name="label" translatable="yes">Copy Identifier</attribute>
+-      <attribute name="action">selection.copy-cfi</attribute>
++      <attribute name="label" translatable="yes">Copy</attribute>
++      <attribute name="action">selection.copy</attribute>
+     </item>
+   </section>
++  <section>
++    <submenu>
++      <attribute name="label" translatable="yes">More</attribute>
++      <item>
++        <attribute name="label" translatable="yes">Find</attribute>
++        <attribute name="action">selection.search</attribute>
++      </item>
++      <item>
++        <attribute name="label" translatable="yes">Speak from Here</attribute>
++        <attribute name="action">selection.speak-from-here</attribute>
++      </item>
++      <item>
++        <attribute name="label" translatable="yes">Copy with Citation</attribute>
++        <attribute name="action">selection.copy-citation</attribute>
++      </item>
++      <item>
++        <attribute name="label" translatable="yes">Copy Identifier</attribute>
++        <attribute name="action">selection.copy-cfi</attribute>
++      </item>
++    </submenu>
++  </section>
+ </menu>
+ <template class="FoliateSelectionPopover" parent="GtkPopoverMenu">
+   <property name="menu-model">selection-menu</property>
++  <style><class name="touch-menu"/></style>
++  <child type="colors">
++    <object class="FoliateAnnotationColorBar" id="color-bar"/>
++  </child>
+ </template>
+ </interface>

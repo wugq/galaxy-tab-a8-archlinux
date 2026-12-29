@@ -1,0 +1,29 @@
+Keep Scrolled Mode of PDF files apart from the other books.
+
+--- a/data/com.github.johnfactotum.Foliate.gschema.xml
++++ b/data/com.github.johnfactotum.Foliate.gschema.xml
+@@ -82,6 +82,9 @@
+     <key name="scrolled" type="b">
+       <default>false</default>
+     </key>
++    <key name="scrolled-pdf" type="b">
++      <default>true</default>
++    </key>
+     <key name="animated" type="b">
+       <default>true</default>
+     </key>
+--- a/src/book-viewer.js
++++ b/src/book-viewer.js
+@@ -226,6 +226,12 @@
+         })
+         this.connect('book-ready', (_, { book }) => {
+             this.#pdf = book.type === 'application/pdf'
++            // PDF files have a setting of their own for this
++            if (this.#pdf) {
++                Gio.Settings.unbind(this.viewSettings, 'scrolled')
++                utils.settings('viewer.view')?.bind('scrolled-pdf', this.viewSettings, 'scrolled',
++                    Gio.SettingsBindFlags.DEFAULT)
++            }
+             this.#bookReady = true
+         })
+         this.connect('dialog-open', () => this.#dialogOpened = true)
