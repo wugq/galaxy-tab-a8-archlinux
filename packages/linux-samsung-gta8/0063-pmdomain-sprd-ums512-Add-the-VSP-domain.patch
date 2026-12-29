@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] pmdomain: sprd: ums512: Add the VSP domain
+
+Add the domain of the video decoder. The registers were measured on a
+Galaxy Tab A8: the bootloader leaves the domain off.
+
+The layout follows a patch of EberhartLeberhart for the UMS9230.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/pmdomain/sprd/ums512-pm-domains.h | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/pmdomain/sprd/ums512-pm-domains.h b/drivers/pmdomain/sprd/ums512-pm-domains.h
+index 67d7fcf..deb77c2 100644
+--- a/drivers/pmdomain/sprd/ums512-pm-domains.h
++++ b/drivers/pmdomain/sprd/ums512-pm-domains.h
+@@ -39,6 +39,13 @@ static const struct sprd_pmu_domain_data sprd_pmu_domain_data_ums512[] = {
+ 		.force_deep_sleep_offs = 0x00cc,
+ 		.force_deep_sleep_mask = BIT(19),
+ 	},
++	[UMS512_POWER_DOMAIN_AP_VSP] = {
++		.name = "ap_vsp",
++		.caps = SPRD_PD_SHUTDOWN | SPRD_PD_KEEP_OFF,
++		.pd_cfg_offs = 0x0018,
++		.pwr_status_offs = 0x00bc,
++		.pwr_status_mask = GENMASK(15, 8),
++	},
+ };
+ 
+ static const struct sprd_pmu_sp_sleep_data ums512_sp_sleep_data = {

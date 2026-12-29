@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] iommu/sprd: Add an option to fill the page table
+
+Entries without a mapping are 0. It is not known if the hardware takes
+this as invalid or as physical address 0. The stock driver does not use 0
+either.
+
+With the new property sprd,fill-page-table, these entries point to the
+protect page. A stray access of the client cannot reach other memory.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/iommu/sprd-iommu.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+index b1bfa0f..d9b6312 100644
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -67,6 +67,7 @@ enum sprd_iommu_version {
+  * @group: IOMMU group
+  * @eb: gate clock which controls IOMMU access
+  * @lock: held for register access
++ * @fill: entries without a mapping point to the protect page
+  */
+ struct sprd_iommu_device {
+ 	struct sprd_iommu_domain	*dom;
+@@ -80,6 +81,7 @@ struct sprd_iommu_device {
+ 	struct iommu_device	iommu;
+ 	struct clk		*eb;
+ 	spinlock_t		lock; /* serializes register access */
++	bool			fill;
+ };
+ 
+ struct sprd_iommu_domain {
+@@ -161,6 +163,9 @@ static int sprd_iommu_finalize_domain(struct sprd_iommu_domain *dom,
+ 					 GFP_KERNEL);
+ 	if (!dom->pgt_va)
+ 		return -ENOMEM;
++	if (sdev->fill)
++		memset32(dom->pgt_va, sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT,
++			 pgt_size / sizeof(u32));
+ 
+ 	return 0;
+ }
+@@ -400,7 +405,9 @@ static size_t sprd_iommu_unmap(struct iommu_domain *domain, unsigned long iova,
+ 	pgt_base_iova = dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT);
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+-	memset(pgt_base_iova, 0, pgcount * sizeof(u32));
++	memset32(pgt_base_iova,
++		 dom->sdev->fill ? dom->sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT : 0,
++		 pgcount);
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+ 	return size;
+@@ -442,6 +449,10 @@ static phys_addr_t sprd_iommu_iova_to_phys(struct iommu_domain *domain,
+ 
+ 	spin_lock_irqsave(&dom->pgtlock, flags);
+ 	pa = *(dom->pgt_va + ((iova - start) >> SPRD_IOMMU_PAGE_SHIFT));
++	if (dom->sdev->fill && pa == dom->sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT) {
++		spin_unlock_irqrestore(&dom->pgtlock, flags);
++		return 0;
++	}
+ 	pa = (pa << SPRD_IOMMU_PAGE_SHIFT) + ((iova - start) & (SPRD_IOMMU_PAGE_SIZE - 1));
+ 	spin_unlock_irqrestore(&dom->pgtlock, flags);
+ 
+@@ -583,6 +594,11 @@ static int sprd_iommu_probe(struct platform_device *pdev)
+ 	platform_set_drvdata(pdev, sdev);
+ 	sdev->dev = dev;
+ 	spin_lock_init(&sdev->lock);
++	/*
++	 * Without this, the entries are 0, and it is not known if the hardware
++	 * takes that as invalid or as physical address 0.
++	 */
++	sdev->fill = of_property_read_bool(dev->of_node, "sprd,fill-page-table");
+ 
+ 	ret = sprd_iommu_clk_enable(sdev);
+ 	if (ret)

@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:59 +0000
+Subject: [PATCH] arm64: dts: sprd: gta8: Add the GC8034 rear camera and its
+ lens
+
+Some tablets have a GC8034 with a GT9769 lens driver in the slot of the
+rear camera. Add them next to the other sensors of this slot.
+
+The I/O supply of the lens is a guess: the driver needs one, and vddcamio
+feeds the I2C bus of the camera module.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../boot/dts/sprd/ums512-samsung-gta8.dts     | 38 +++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+index 864f44e..d889e62 100644
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -354,6 +354,13 @@ rear_vcm: camera-lens@c {
+ 				vcc-supply = <&vddcammot>;
+ 			};
+ 
++			rear_vcm_gt9769: camera-lens@e {
++				compatible = "giantec,gt9769";
++				reg = <0x0e>;
++				vin-supply = <&vddcamio>;
++				vdd-supply = <&vddcammot>;
++			};
++
+ 			camera@21 {
+ 				compatible = "hynix,hi846";
+ 				reg = <0x21>;
+@@ -403,6 +410,31 @@ rear_gc08a3_ep: endpoint {
+ 				};
+ 			};
+ 
++			camera@37 {
++				compatible = "galaxycore,gc8034";
++				reg = <0x37>;
++				clocks = <&mm_gate CLK_MM_SENSOR0_EB>;
++				assigned-clocks = <&mm_clk CLK_SENSOR0>;
++				assigned-clock-parents = <&pll2 CLK_TWPLL_48M>;
++				assigned-clock-rates = <24000000>;
++				dovdd-supply = <&vddcamio>;
++				avdd-supply = <&vddcama0>;
++				dvdd-supply = <&vddcamd0>;
++				reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_LOW>;
++				powerdown-gpios = <&ap_gpio 46 GPIO_ACTIVE_LOW>;
++				orientation = <1>;
++				rotation = <270>;
++				lens-focus = <&rear_vcm_gt9769>;
++
++				port {
++					rear_gc8034_ep: endpoint {
++						remote-endpoint = <&csi_4lane_gc8034_ep>;
++						data-lanes = <1 2 3 4>;
++						link-frequencies = /bits/ 64 <336000000>;
++					};
++				};
++			};
++
+ 			camera@20 {
+ 				compatible = "hynix,hi556";
+ 				reg = <0x20>;
+@@ -1036,6 +1068,12 @@ csi_4lane_gc08a3_ep: endpoint@1 {
+ 				data-lanes = <0 1 2 3>;
+ 				remote-endpoint = <&rear_gc08a3_ep>;
+ 			};
++
++			csi_4lane_gc8034_ep: endpoint@2 {
++				reg = <2>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&rear_gc8034_ep>;
++			};
+ 		};
+ 
+ 		port@CAMSYS_CSI_2LANE {

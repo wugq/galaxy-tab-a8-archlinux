@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] iommu/sprd: Write the page table before the TLB flush
+
+The page table is write-combined memory, and the driver writes the
+registers with relaxed accessors. The flush can overtake the new entries.
+Add a barrier.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/iommu/sprd-iommu.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+index b5c1165..b1bfa0f 100644
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -412,6 +412,8 @@ static int sprd_iommu_sync_map(struct iommu_domain *domain,
+ 	struct sprd_iommu_domain *dom = to_sprd_domain(domain);
+ 
+ 	if (dom->sdev && pm_runtime_get_if_in_use(dom->sdev->dev) > 0) {
++		/* The page table is normal memory: its writes have to come first. */
++		wmb();
+ 		scoped_guard(spinlock_irqsave, &dom->sdev->lock)
+ 			sprd_iommu_tlb_flush(dom->sdev);
+ 		pm_runtime_put(dom->sdev->dev);

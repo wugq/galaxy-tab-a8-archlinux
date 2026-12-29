@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:49:07 +0000
+Subject: [PATCH] media: sprd: camsys: Map the DCAM registers before requesting
+ the IRQ
+
+The handler reads a register. An interrupt between the request and the
+mapping would use an invalid address.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/dcam.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 0acb452..746f075 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -369,6 +369,10 @@ int sprd_dcam_register(struct sprd_camsys *cs, unsigned int index)
+ 		return dev_err_probe(dcam->dev, PTR_ERR(dcam->reset),
+ 				     "failed to get %s reset\n", name);
+ 
++	dcam->regs = devm_platform_ioremap_resource_byname(cs->pdev, name);
++	if (IS_ERR(dcam->regs))
++		return PTR_ERR(dcam->regs);
++
+ 	ret = platform_get_irq_byname(cs->pdev, name);
+ 	if (ret < 0) {
+ 		dev_err(dcam->dev, "failed to get %s irq\n", name);
+@@ -384,10 +388,6 @@ int sprd_dcam_register(struct sprd_camsys *cs, unsigned int index)
+ 		return ret;
+ 	}
+ 
+-	dcam->regs = devm_platform_ioremap_resource_byname(cs->pdev, name);
+-	if (IS_ERR(dcam->regs))
+-		return PTR_ERR(dcam->regs);
+-
+ 	sd->internal_ops = &sprd_dcam_internal_ops;
+ 	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
+ 	sd->entity.ops = &sprd_dcam_media_ops;

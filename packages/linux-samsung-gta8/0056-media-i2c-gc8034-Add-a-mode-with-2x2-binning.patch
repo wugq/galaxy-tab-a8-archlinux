@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 03:27:42 +0000
+Subject: [PATCH] media: i2c: gc8034: Add a mode with 2x2 binning
+
+The full resolution needs more memory bandwidth and processor time than
+a preview or a video call can use. Add 1632x1224 at 30 fps.
+
+The first part of the register table of Rockchip (commit f39b590ea11d of
+rockchip-linux/kernel, gc8034_global_regs_4lane) already selects this mode
+for four data lanes, and the list of the full mode changes it. The timing
+of the pixel array is the same in both modes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/gc8034.c | 100 ++++++++++++++++++++++++++++---------
+ 1 file changed, 77 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/media/i2c/gc8034.c b/drivers/media/i2c/gc8034.c
+index fbda0c6..272a483 100644
+--- a/drivers/media/i2c/gc8034.c
++++ b/drivers/media/i2c/gc8034.c
+@@ -67,6 +67,8 @@
+ #define GC8034_NATIVE_HEIGHT		2464
+ 
+ struct gc8034_mode {
++	u32 width;
++	u32 height;
+ 	struct v4l2_rect crop;
+ 	u32 hts;
+ 	u32 vts;
+@@ -96,6 +98,8 @@ struct gc8034 {
+ 	struct regulator_bulk_data supplies[GC8034_NUM_SUPPLIES];
+ 
+ 	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
+ 	struct v4l2_ctrl *exposure;
+ };
+ 
+@@ -110,6 +114,7 @@ static const s64 gc8034_link_freqs[] = {
+ 	336 * HZ_PER_MHZ,
+ };
+ 
++/* These registers set the binned mode. The full mode changes some of them. */
+ static const struct cci_reg_sequence gc8034_init_regs[] = {
+ 	/* System */
+ 	{ CCI_REG8(0xf2), 0x00 },
+@@ -367,9 +372,12 @@ static const struct cci_reg_sequence gc8034_3264x2448_regs[] = {
+ 	{ CCI_REG8(0x3f), 0x00 },
+ };
+ 
++/* All modes read the whole pixel array with the same timing. */
+ static const struct gc8034_mode gc8034_modes[] = {
+ 	{
+ 		/* 30 fps */
++		.width = 3264,
++		.height = 2448,
+ 		.crop = {
+ 			.left = 9,
+ 			.top = 8,
+@@ -381,6 +389,19 @@ static const struct gc8034_mode gc8034_modes[] = {
+ 		.exposure = 2246,
+ 		.regs = gc8034_3264x2448_regs,
+ 		.num_regs = ARRAY_SIZE(gc8034_3264x2448_regs),
++	}, {
++		/* 2x2 binning, 30 fps */
++		.width = 1632,
++		.height = 1224,
++		.crop = {
++			.left = 9,
++			.top = 8,
++			.width = 3264,
++			.height = 2448,
++		},
++		.hts = 4272,
++		.vts = 2500,
++		.exposure = 2246,
+ 	},
+ };
+ 
+@@ -425,7 +446,7 @@ static inline struct gc8034 *to_gc8034(struct v4l2_subdev *sd)
+ static const struct gc8034_mode *gc8034_find_mode(u32 width, u32 height)
+ {
+ 	return v4l2_find_nearest_size(gc8034_modes, ARRAY_SIZE(gc8034_modes),
+-				      crop.width, crop.height, width, height);
++				      width, height, width, height);
+ }
+ 
+ static int gc8034_set_exposure(struct gc8034 *gc8034, u32 exposure)
+@@ -439,9 +460,10 @@ static int gc8034_set_exposure(struct gc8034 *gc8034, u32 exposure)
+ 	return ret;
+ }
+ 
+-static int gc8034_set_vblank(struct gc8034 *gc8034, u32 vblank)
++static int gc8034_set_vts(struct gc8034 *gc8034, u32 vts)
+ {
+-	u32 vb = vblank - GC8034_VB_OFFSET;
++	/* The sensor counts the lines of the pixel array, also with binning. */
++	u32 vb = vts - gc8034_modes[0].crop.height - GC8034_VB_OFFSET;
+ 	int ret = 0;
+ 
+ 	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
+@@ -494,11 +516,12 @@ static int gc8034_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	struct v4l2_subdev_state *state;
+ 	int ret;
+ 
++	state = v4l2_subdev_get_locked_active_state(&gc8034->sd);
++	format = v4l2_subdev_state_get_format(state, 0);
++
+ 	if (ctrl->id == V4L2_CID_VBLANK) {
+ 		s64 max;
+ 
+-		state = v4l2_subdev_get_locked_active_state(&gc8034->sd);
+-		format = v4l2_subdev_state_get_format(state, 0);
+ 		max = format->height + ctrl->val - GC8034_EXPOSURE_MARGIN;
+ 
+ 		ret = __v4l2_ctrl_modify_range(gc8034->exposure,
+@@ -520,7 +543,7 @@ static int gc8034_set_ctrl(struct v4l2_ctrl *ctrl)
+ 		ret = gc8034_set_gain(gc8034, ctrl->val);
+ 		break;
+ 	case V4L2_CID_VBLANK:
+-		ret = gc8034_set_vblank(gc8034, ctrl->val);
++		ret = gc8034_set_vts(gc8034, format->height + ctrl->val);
+ 		break;
+ 	default:
+ 		ret = -EINVAL;
+@@ -554,7 +577,9 @@ static int gc8034_enable_streams(struct v4l2_subdev *sd,
+ 
+ 	cci_multi_reg_write(gc8034->regmap, gc8034_init_regs,
+ 			    ARRAY_SIZE(gc8034_init_regs), &ret);
+-	cci_multi_reg_write(gc8034->regmap, mode->regs, mode->num_regs, &ret);
++	if (mode->num_regs)
++		cci_multi_reg_write(gc8034->regmap, mode->regs, mode->num_regs,
++				    &ret);
+ 	if (ret) {
+ 		dev_err(gc8034->dev, "failed to write the mode: %d\n", ret);
+ 		goto err_rpm_put;
+@@ -615,25 +640,50 @@ static int gc8034_enum_frame_size(struct v4l2_subdev *sd,
+ 	    fse->index >= ARRAY_SIZE(gc8034_modes))
+ 		return -EINVAL;
+ 
+-	fse->min_width = gc8034_modes[fse->index].crop.width;
++	fse->min_width = gc8034_modes[fse->index].width;
+ 	fse->max_width = fse->min_width;
+-	fse->min_height = gc8034_modes[fse->index].crop.height;
++	fse->min_height = gc8034_modes[fse->index].height;
+ 	fse->max_height = fse->min_height;
+ 
+ 	return 0;
+ }
+ 
+-/* There is one mode, so the ranges of the controls do not change. */
++static int gc8034_update_blanking(struct gc8034 *gc8034,
++				  const struct gc8034_mode *mode)
++{
++	u32 hblank = mode->hts - mode->width;
++	u32 vblank = mode->vts - mode->height;
++	int ret;
++
++	ret = __v4l2_ctrl_modify_range(gc8034->hblank, hblank, hblank, 1,
++				       hblank);
++	if (ret)
++		return ret;
++
++	ret = __v4l2_ctrl_modify_range(gc8034->vblank, vblank,
++				       GC8034_VTS_MAX - mode->height, 1,
++				       vblank);
++	if (ret)
++		return ret;
++
++	return __v4l2_ctrl_s_ctrl(gc8034->vblank, vblank);
++}
++
+ static int gc8034_set_fmt(struct v4l2_subdev *sd,
+ 			  struct v4l2_subdev_state *state,
+ 			  struct v4l2_subdev_format *fmt)
+ {
++	struct gc8034 *gc8034 = to_gc8034(sd);
+ 	const struct gc8034_mode *mode;
+ 
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
++	    v4l2_subdev_is_streaming(sd))
++		return -EBUSY;
++
+ 	mode = gc8034_find_mode(fmt->format.width, fmt->format.height);
+ 
+-	fmt->format.width = mode->crop.width;
+-	fmt->format.height = mode->crop.height;
++	fmt->format.width = mode->width;
++	fmt->format.height = mode->height;
+ 	fmt->format.code = GC8034_MBUS_CODE;
+ 	fmt->format.field = V4L2_FIELD_NONE;
+ 	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
+@@ -644,7 +694,10 @@ static int gc8034_set_fmt(struct v4l2_subdev *sd,
+ 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
+ 	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
+ 
+-	return 0;
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
++		return 0;
++
++	return gc8034_update_blanking(gc8034, mode);
+ }
+ 
+ static int gc8034_get_selection(struct v4l2_subdev *sd,
+@@ -676,8 +729,8 @@ static int gc8034_init_state(struct v4l2_subdev *sd,
+ 	struct v4l2_subdev_format fmt = {
+ 		.which = V4L2_SUBDEV_FORMAT_TRY,
+ 		.format = {
+-			.width = gc8034_modes[0].crop.width,
+-			.height = gc8034_modes[0].crop.height,
++			.width = gc8034_modes[0].width,
++			.height = gc8034_modes[0].height,
+ 		},
+ 	};
+ 
+@@ -844,15 +897,16 @@ static int gc8034_init_controls(struct gc8034 *gc8034)
+ 	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, GC8034_PIXEL_RATE,
+ 			  GC8034_PIXEL_RATE, 1, GC8034_PIXEL_RATE);
+ 
+-	blank = mode->hts - mode->crop.width;
+-	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK, blank, blank, 1,
+-				 blank);
+-	if (ctrl)
+-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	blank = mode->hts - mode->width;
++	gc8034->hblank = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK, blank,
++					   blank, 1, blank);
++	if (gc8034->hblank)
++		gc8034->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+-	blank = mode->vts - mode->crop.height;
+-	v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_VBLANK, blank,
+-			  GC8034_VTS_MAX - mode->crop.height, 1, blank);
++	blank = mode->vts - mode->height;
++	gc8034->vblank =
++		v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_VBLANK, blank,
++				  GC8034_VTS_MAX - mode->height, 1, blank);
+ 
+ 	gc8034->exposure =
+ 		v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_EXPOSURE,

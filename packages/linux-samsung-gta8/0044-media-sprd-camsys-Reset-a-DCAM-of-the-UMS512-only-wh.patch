@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:57 +0000
+Subject: [PATCH] media: sprd: camsys: Reset a DCAM of the UMS512 only when it
+ is idle
+
+The driver of Unisoc polls the status of the AXI master before it resets
+a DCAM, and leaves the reset out when the master stays busy. Do the same,
+because a reset in the middle of a transfer can block the bus.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/camsys.h   |  1 +
+ drivers/media/platform/sprd/camsys/dcam.c     | 24 ++++++++++++++++++-
+ .../media/platform/sprd/camsys/hw-ums512.c    | 19 +++++++++++++++
+ 3 files changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/camsys.h b/drivers/media/platform/sprd/camsys/camsys.h
+index eb81fa9..3c12600 100644
+--- a/drivers/media/platform/sprd/camsys/camsys.h
++++ b/drivers/media/platform/sprd/camsys/camsys.h
+@@ -261,6 +261,7 @@ struct sprd_camsys_hardware {
+ 	const struct sprd_csi_hw_ops *csi_ops;
+ 	const struct sprd_dcam_hw_ops *dcam_ops;
+ 	void (*axi_init)(struct sprd_camsys *cs);
++	int (*wait_dcam_idle)(struct sprd_dcam *dcam);
+ 	bool fixed_csi_dcam;
+ 	unsigned int max_width;
+ 	unsigned int max_height;
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index bdbb003..7c14f67 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -86,11 +86,28 @@ static int sprd_dcam_s_power(struct v4l2_subdev *sd, int enable)
+ 	return ret;
+ }
+ 
++/* A reset during a transfer can leave the AXI bus waiting forever. */
++static int sprd_dcam_wait_idle(struct sprd_dcam *dcam)
++{
++	int ret;
++
++	if (!dcam->camsys->hw->wait_dcam_idle)
++		return 0;
++
++	ret = dcam->camsys->hw->wait_dcam_idle(dcam);
++	if (ret)
++		dev_err(dcam->dev, "dcam%d does not become idle\n",
++			dcam->index);
++
++	return ret;
++}
++
+ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct sprd_dcam *dcam = container_of(sd, struct sprd_dcam, subdev);
+ 	const struct v4l2_mbus_framefmt *sink_fmt;
+ 	struct v4l2_subdev_state *sd_state;
++	int ret;
+ 
+ 	dev_dbg(dcam->dev, "%s(%d)\n", __func__, enable);
+ 
+@@ -98,6 +115,10 @@ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ 		if (!media_pad_remote_pad_first(&dcam->pads[SPRD_DCAM_PAD_INPUT]))
+ 			return -ENOLINK;
+ 
++		ret = sprd_dcam_wait_idle(dcam);
++		if (ret)
++			return ret;
++
+ 		reset_control_assert(dcam->reset);
+ 		udelay(10);
+ 		reset_control_deassert(dcam->reset);
+@@ -128,7 +149,8 @@ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ 		 */
+ 		synchronize_irq(dcam->irq);
+ 
+-		reset_control_assert(dcam->reset);
++		if (!sprd_dcam_wait_idle(dcam))
++			reset_control_assert(dcam->reset);
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/sprd/camsys/hw-ums512.c b/drivers/media/platform/sprd/camsys/hw-ums512.c
+index 399d794..568eaa7 100644
+--- a/drivers/media/platform/sprd/camsys/hw-ums512.c
++++ b/drivers/media/platform/sprd/camsys/hw-ums512.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/iopoll.h>
+ #include <linux/regmap.h>
+ 
+ #include "camsys.h"
+@@ -27,6 +28,9 @@
+ #define UMS512_DCAM_AXIM_AQOS_MASK		0x0030ffff
+ #define UMS512_DCAM_AXIM_AQOS_DEFAULT		0x00000877
+ 
++#define UMS512_DCAM_AXIM_DBG_STS		0x0004
++#define UMS512_DCAM_AXIM_DBG_BUSY(dcam)		BIT(12 + (dcam))
++
+ static void ums512_csi_phy_write_masked(struct sprd_csi *csi,
+ 					u8 code, u8 val, u8 mask)
+ {
+@@ -197,6 +201,20 @@ static void ums512_axi_init(struct sprd_camsys *cs)
+ 	writel(val, cs->dcam_axi_regs + UMS512_DCAM_AXIM_CTRL);
+ }
+ 
++static int ums512_wait_dcam_idle(struct sprd_dcam *dcam)
++{
++	struct sprd_camsys *cs = dcam->camsys;
++	u32 val;
++
++	if (!cs->dcam_axi_regs)
++		return 0;
++
++	return readl_poll_timeout(cs->dcam_axi_regs + UMS512_DCAM_AXIM_DBG_STS,
++				  val,
++				  !(val & UMS512_DCAM_AXIM_DBG_BUSY(dcam->index)),
++				  500, 100000);
++}
++
+ static const struct sprd_csi_hw_ops ums512_csi_ops = {
+ 	.power_phy = ums512_csi_power_phy,
+ 	.setup_phy = ums512_csi_setup_phy,
+@@ -207,6 +225,7 @@ const struct sprd_camsys_hardware ums512_camsys_info = {
+ 	.csi_ops = &ums512_csi_ops,
+ 	.dcam_ops = &ums9230_dcam_ops,
+ 	.axi_init = ums512_axi_init,
++	.wait_dcam_idle = ums512_wait_dcam_idle,
+ 	.fixed_csi_dcam = true,
+ 	.max_width = 4672,
+ 	.max_height = 3504,

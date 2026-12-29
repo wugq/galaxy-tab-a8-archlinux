@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:49:06 +0000
+Subject: [PATCH] media: sprd: camsys: Limit the error interrupts of the DCAM
+
+A bad CSI link or a wrong image size can cause an interrupt for every
+line, and the handler printed a message for each. That can keep a CPU
+busy for good.
+
+Print them with a rate limit, and switch the error interrupts off after
+ten of them in one stream. A lock keeps the handler from switching the
+interrupts on again while the stream is stopped.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/camsys.h   |  4 ++
+ .../media/platform/sprd/camsys/dcam-ums9230.c | 57 +++++++++++++++----
+ drivers/media/platform/sprd/camsys/dcam.c     |  1 +
+ 3 files changed, 50 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/camsys.h b/drivers/media/platform/sprd/camsys/camsys.h
+index 129779e..dd5b6ff 100644
+--- a/drivers/media/platform/sprd/camsys/camsys.h
++++ b/drivers/media/platform/sprd/camsys/camsys.h
+@@ -204,6 +204,10 @@ struct sprd_dcam {
+ 	void __iomem *regs;
+ 	int irq;
+ 
++	spinlock_t int_lock;	/* protects int_en and its register */
++	u32 int_en;
++	unsigned int num_errors;
++
+ 	unsigned int sequence;
+ };
+ 
+diff --git a/drivers/media/platform/sprd/camsys/dcam-ums9230.c b/drivers/media/platform/sprd/camsys/dcam-ums9230.c
+index 497d439..aabf5c7 100644
+--- a/drivers/media/platform/sprd/camsys/dcam-ums9230.c
++++ b/drivers/media/platform/sprd/camsys/dcam-ums9230.c
+@@ -10,6 +10,14 @@
+ #include "camsys.h"
+ #include "dcam-regs-ums9230.h"
+ 
++#define UMS9230_DCAM_IRQ_ERRORS	(UMS9230_DCAM_IRQ_DCAM_OVF |	\
++				 UMS9230_DCAM_IRQ_CAP_LINE_ERR |	\
++				 UMS9230_DCAM_IRQ_CAP_FRM_ERR |	\
++				 UMS9230_DCAM_IRQ_MMU_INT)
++
++/* Error interrupts of one stream before they are switched off */
++#define UMS9230_DCAM_MAX_ERRORS	10
++
+ static void ums9230_dcam_set_path(struct sprd_dcam *dcam, u32 mbus_code,
+ 				  u32 width, u32 height)
+ {
+@@ -329,14 +337,15 @@ static void ums9230_dcam_start(struct sprd_dcam *dcam)
+ 	u32 val;
+ 
+ 	val = UMS9230_DCAM_IRQ_CAP_SOF |
+-	      UMS9230_DCAM_IRQ_DCAM_OVF |
+-	      UMS9230_DCAM_IRQ_CAP_LINE_ERR |
+-	      UMS9230_DCAM_IRQ_CAP_FRM_ERR |
+ 	      UMS9230_DCAM_IRQ_FULL_PATH_TX_DONE |
+ 	      UMS9230_DCAM_IRQ_AEM_TX_DONE |
+ 	      UMS9230_DCAM_IRQ_AFM_ALL_DONE |
+-	      UMS9230_DCAM_IRQ_MMU_INT;
++	      UMS9230_DCAM_IRQ_ERRORS;
++	spin_lock_irq(&dcam->int_lock);
++	dcam->num_errors = 0;
++	dcam->int_en = val;
+ 	writel(val, dcam->regs + DCAM_INT_EN);
++	spin_unlock_irq(&dcam->int_lock);
+ 
+ 	/* Update shadow registers now to start capturing the first frame. */
+ 	writel(DCAM_FORCE_COPY_ALL, dcam->regs + DCAM_CONTROL);
+@@ -354,7 +363,10 @@ static void ums9230_dcam_stop(struct sprd_dcam *dcam)
+ 	u32 val;
+ 	int ret;
+ 
++	spin_lock_irq(&dcam->int_lock);
++	dcam->int_en = 0;
+ 	writel(0, dcam->regs + DCAM_INT_EN);
++	spin_unlock_irq(&dcam->int_lock);
+ 
+ 	writel(0, dcam->regs + DCAM_MIPI_CAP_CFG);
+ 	writel(0xffffffff, dcam->regs + DCAM_PATH_STOP);
+@@ -366,6 +378,33 @@ static void ums9230_dcam_stop(struct sprd_dcam *dcam)
+ 			 dcam->index, val);
+ }
+ 
++/*
++ * A bad link or a wrong image size can cause an error for every line. Do not
++ * let that block the CPU.
++ */
++static void ums9230_dcam_handle_errors(struct sprd_dcam *dcam, u32 errors)
++{
++	dev_err_ratelimited(dcam->dev, "dcam%d error:%s%s%s%s\n", dcam->index,
++			    errors & UMS9230_DCAM_IRQ_DCAM_OVF ?
++				" overflow" : "",
++			    errors & UMS9230_DCAM_IRQ_CAP_LINE_ERR ?
++				" line" : "",
++			    errors & UMS9230_DCAM_IRQ_CAP_FRM_ERR ?
++				" frame" : "",
++			    errors & UMS9230_DCAM_IRQ_MMU_INT ? " mmu" : "");
++
++	if (++dcam->num_errors < UMS9230_DCAM_MAX_ERRORS)
++		return;
++
++	spin_lock(&dcam->int_lock);
++	dcam->int_en &= ~UMS9230_DCAM_IRQ_ERRORS;
++	writel(dcam->int_en, dcam->regs + DCAM_INT_EN);
++	spin_unlock(&dcam->int_lock);
++
++	dev_err(dcam->dev, "dcam%d has too many errors, ignoring them\n",
++		dcam->index);
++}
++
+ static irqreturn_t ums9230_handle_irq(int irq, void *irqdata)
+ {
+ 	struct sprd_dcam *dcam = irqdata;
+@@ -402,14 +441,8 @@ static irqreturn_t ums9230_handle_irq(int irq, void *irqdata)
+ 		writel(DCAM_AUTO_COPY_ALL, dcam->regs + DCAM_CONTROL);
+ 	}
+ 
+-	if (val & UMS9230_DCAM_IRQ_DCAM_OVF)
+-		dev_err(dcam->dev, "dcam%d overflow\n", dcam->index);
+-	if (val & UMS9230_DCAM_IRQ_CAP_LINE_ERR)
+-		dev_err(dcam->dev, "dcam%d line error\n", dcam->index);
+-	if (val & UMS9230_DCAM_IRQ_CAP_FRM_ERR)
+-		dev_err(dcam->dev, "dcam%d frame error\n", dcam->index);
+-	if (val & UMS9230_DCAM_IRQ_MMU_INT)
+-		dev_err(dcam->dev, "dcam%d mmu error\n", dcam->index);
++	if (val & UMS9230_DCAM_IRQ_ERRORS)
++		ums9230_dcam_handle_errors(dcam, val & UMS9230_DCAM_IRQ_ERRORS);
+ 
+ 	return IRQ_HANDLED;
+ }
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 77d5c62..e2c7888 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -310,6 +310,7 @@ int sprd_dcam_register(struct sprd_camsys *cs, unsigned int index)
+ 	dcam->camsys = cs;
+ 	dcam->dev = &cs->pdev->dev;
+ 	dcam->index = index;
++	spin_lock_init(&dcam->int_lock);
+ 
+ 	v4l2_subdev_init(sd, &sprd_dcam_subdev_ops);
+ 	snprintf(sd->name, sizeof(sd->name), "sprd_dcam%d", index);

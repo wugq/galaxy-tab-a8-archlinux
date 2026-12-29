@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] clk: sprd: ums512: Add the VSP resets
+
+Register the two resets of the video decoder with the AP AHB gates.
+
+The layout follows a patch of EberhartLeberhart for the UMS9230.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/clk/sprd/ums512-clk.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/clk/sprd/ums512-clk.c b/drivers/clk/sprd/ums512-clk.c
+index 6014448..4628787 100644
+--- a/drivers/clk/sprd/ums512-clk.c
++++ b/drivers/clk/sprd/ums512-clk.c
+@@ -604,10 +604,17 @@ static struct clk_hw_onecell_data ums512_apahb_gate_hws = {
+ 	.num	= CLK_AP_AHB_GATE_NUM,
+ };
+ 
++static struct sprd_reset_map ums512_ap_ahb_resets[] = {
++	[RESET_AP_AHB_VSP_GLOBAL_SOFT_RST]	= { 0x0004, BIT(11), 0x1000 },
++	[RESET_AP_AHB_VSP_SOFT_RST]		= { 0x0004, BIT(13), 0x1000 },
++};
++
+ static struct sprd_clk_desc ums512_apahb_gate_desc = {
+ 	.clk_clks	= ums512_apahb_gate,
+ 	.num_clk_clks	= ARRAY_SIZE(ums512_apahb_gate),
+ 	.hw_clks	= &ums512_apahb_gate_hws,
++	.resets		= ums512_ap_ahb_resets,
++	.num_resets	= ARRAY_SIZE(ums512_ap_ahb_resets),
+ };
+ 
+ static const struct clk_parent_data vdsp_parents[] = {

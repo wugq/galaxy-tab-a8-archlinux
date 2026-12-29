@@ -1,0 +1,1096 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:59 +0000
+Subject: [PATCH] media: i2c: Add a driver for the GalaxyCore GC8034
+
+The GC8034 is an 8 MP raw image sensor. The driver is written for
+the current sub-device API. The register table and the gain steps
+come from the driver of Rockchip, which is GPL-2.0:
+
+  https://github.com/rockchip-linux/kernel
+  commit f39b590ea11da2d897644e42119ba5099b2eefc8
+  drivers/media/i2c/gc8034.c, gc8034_global_regs_4lane
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/i2c/Kconfig  |   11 +
+ drivers/media/i2c/Makefile |    1 +
+ drivers/media/i2c/gc8034.c | 1035 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 1047 insertions(+)
+ create mode 100644 drivers/media/i2c/gc8034.c
+
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5c52007..1d650a4 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -110,6 +110,17 @@ config VIDEO_GC2145
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called gc2145.
+ 
++config VIDEO_GC8034
++	tristate "GalaxyCore GC8034 sensor support"
++	select V4L2_CCI_I2C
++	help
++	  This is a Video4Linux2 sensor driver for the GalaxyCore GC8034
++	  8 MP camera. It supports 3264x2448 raw images at 30 frames per
++	  second over four CSI-2 lanes.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gc8034.
++
+ config VIDEO_HI556
+ 	tristate "Hynix Hi-556 sensor support"
+ 	help
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index d04bd57..58ae696 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -42,6 +42,7 @@ obj-$(CONFIG_VIDEO_GC0310) += gc0310.o
+ obj-$(CONFIG_VIDEO_GC05A2) += gc05a2.o
+ obj-$(CONFIG_VIDEO_GC08A3) += gc08a3.o
+ obj-$(CONFIG_VIDEO_GC2145) += gc2145.o
++obj-$(CONFIG_VIDEO_GC8034) += gc8034.o
+ obj-$(CONFIG_VIDEO_HI556) += hi556.o
+ obj-$(CONFIG_VIDEO_HI846) += hi846.o
+ obj-$(CONFIG_VIDEO_HI847) += hi847.o
+diff --git a/drivers/media/i2c/gc8034.c b/drivers/media/i2c/gc8034.c
+new file mode 100644
+index 0000000..fbda0c6
+--- /dev/null
++++ b/drivers/media/i2c/gc8034.c
+@@ -0,0 +1,1035 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * GalaxyCore GC8034 8 MP image sensor driver
++ *
++ * Based on the driver of Rockchip:
++ * Copyright (C) 2017 Fuzhou Rockchip Electronics Co., Ltd.
++ */
++
++#include <linux/array_size.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-common.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++#define GC8034_XCLK_FREQ		(24 * HZ_PER_MHZ)
++#define GC8034_DATA_LANES		4
++#define GC8034_MBUS_CODE		MEDIA_BUS_FMT_SRGGB10_1X10
++
++/* The pixel array runs independently of the rate of the CSI-2 link. */
++#define GC8034_PIXEL_RATE		(320 * HZ_PER_MHZ)
++
++#define GC8034_REG_CHIP_ID_H		CCI_REG8(0xf0)
++#define GC8034_REG_CHIP_ID_L		CCI_REG8(0xf1)
++#define GC8034_CHIP_ID			0x8044
++
++#define GC8034_REG_PAGE			CCI_REG8(0xfe)
++
++/* Page 0 */
++#define GC8034_REG_EXPOSURE_H		CCI_REG8(0x03)
++#define GC8034_REG_EXPOSURE_L		CCI_REG8(0x04)
++#define GC8034_EXPOSURE_MIN		4
++#define GC8034_EXPOSURE_STEP		2
++#define GC8034_EXPOSURE_MARGIN		4
++
++#define GC8034_REG_VB_H			CCI_REG8(0x07)
++#define GC8034_REG_VB_L			CCI_REG8(0x08)
++/* Lines of a frame which are neither in the image nor in the register */
++#define GC8034_VB_OFFSET		36
++#define GC8034_VTS_MAX			0x1fff
++
++#define GC8034_REG_MODE			CCI_REG8(0x3f)
++#define GC8034_MODE_STANDBY		0x00
++#define GC8034_MODE_STREAMING		0xd0
++
++#define GC8034_REG_DGAIN_INT		CCI_REG8(0xb1)
++#define GC8034_REG_DGAIN_FRAC		CCI_REG8(0xb2)
++#define GC8034_REG_AGAIN		CCI_REG8(0xb6)
++#define GC8034_GAIN_MIN			64
++#define GC8034_GAIN_MAX			1092
++#define GC8034_GAIN_STEP		1
++
++#define GC8034_NUM_DIGITAL_SUPPLIES	2
++#define GC8034_AVDD			2
++#define GC8034_NUM_SUPPLIES		3
++
++#define GC8034_NATIVE_WIDTH		3284
++#define GC8034_NATIVE_HEIGHT		2464
++
++struct gc8034_mode {
++	struct v4l2_rect crop;
++	u32 hts;
++	u32 vts;
++	u32 exposure;
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++struct gc8034_gain {
++	/* In units of 1/64 */
++	u16 gain;
++	/* Registers 0x20 and 0x33 of page 0 */
++	u8 page0[2];
++	/* Registers 0xdf and 0xe7 to 0xee of page 1 */
++	u8 page1[9];
++};
++
++struct gc8034 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct clk *xclk;
++	struct gpio_desc *powerdown_gpio;
++	struct gpio_desc *reset_gpio;
++	struct regulator_bulk_data supplies[GC8034_NUM_SUPPLIES];
++
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *exposure;
++};
++
++/* The order of power on. The analog supply comes last, after a delay. */
++static const char * const gc8034_supply_names[] = {
++	"dovdd",	/* Digital I/O power */
++	"dvdd",		/* Digital core power */
++	"avdd",		/* Analog power */
++};
++
++static const s64 gc8034_link_freqs[] = {
++	336 * HZ_PER_MHZ,
++};
++
++static const struct cci_reg_sequence gc8034_init_regs[] = {
++	/* System */
++	{ CCI_REG8(0xf2), 0x00 },
++	{ CCI_REG8(0xf4), 0x80 },
++	{ CCI_REG8(0xf5), 0x19 },
++	{ CCI_REG8(0xf6), 0x44 },
++	{ CCI_REG8(0xf8), 0x63 },
++	{ CCI_REG8(0xfa), 0x45 },
++	{ CCI_REG8(0xf9), 0x00 },
++	{ CCI_REG8(0xf7), 0x9d },
++	{ CCI_REG8(0xfc), 0x00 },
++	{ CCI_REG8(0xfc), 0x00 },
++	{ CCI_REG8(0xfc), 0xea },
++	{ CCI_REG8(0xfe), 0x03 },
++	{ CCI_REG8(0x03), 0x9a },
++	{ CCI_REG8(0x18), 0x07 },
++	{ CCI_REG8(0x01), 0x07 },
++	{ CCI_REG8(0xfc), 0xee },
++	/* Analog */
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x03), 0x08 },
++	{ CCI_REG8(0x04), 0xc6 },
++	{ CCI_REG8(0x05), 0x02 },
++	{ CCI_REG8(0x06), 0x16 },
++	{ CCI_REG8(0x07), 0x00 },
++	{ CCI_REG8(0x08), 0x10 },
++	{ CCI_REG8(0x0a), 0x3a },
++	{ CCI_REG8(0x0b), 0x00 },
++	{ CCI_REG8(0x0c), 0x04 },
++	{ CCI_REG8(0x0d), 0x09 },
++	{ CCI_REG8(0x0e), 0xa0 },
++	{ CCI_REG8(0x0f), 0x0c },
++	{ CCI_REG8(0x10), 0xd4 },
++	{ CCI_REG8(0x17), 0xc0 },
++	{ CCI_REG8(0x18), 0x02 },
++	{ CCI_REG8(0x19), 0x17 },
++	{ CCI_REG8(0x1e), 0x50 },
++	{ CCI_REG8(0x1f), 0x80 },
++	{ CCI_REG8(0x21), 0x4c },
++	{ CCI_REG8(0x25), 0x00 },
++	{ CCI_REG8(0x28), 0x4a },
++	{ CCI_REG8(0x2d), 0x89 },
++	{ CCI_REG8(0xca), 0x02 },
++	{ CCI_REG8(0xcb), 0x00 },
++	{ CCI_REG8(0xcc), 0x39 },
++	{ CCI_REG8(0xce), 0xd0 },
++	{ CCI_REG8(0xcf), 0x93 },
++	{ CCI_REG8(0xd0), 0x19 },
++	{ CCI_REG8(0xd1), 0xaa },
++	{ CCI_REG8(0xd2), 0xcb },
++	{ CCI_REG8(0xd8), 0x40 },
++	{ CCI_REG8(0xd9), 0xff },
++	{ CCI_REG8(0xda), 0x0e },
++	{ CCI_REG8(0xdb), 0xb0 },
++	{ CCI_REG8(0xdc), 0x0e },
++	{ CCI_REG8(0xde), 0x08 },
++	{ CCI_REG8(0xe4), 0xc6 },
++	{ CCI_REG8(0xe5), 0x08 },
++	{ CCI_REG8(0xe6), 0x10 },
++	{ CCI_REG8(0xed), 0x2a },
++	{ CCI_REG8(0xfe), 0x02 },
++	{ CCI_REG8(0x59), 0x02 },
++	{ CCI_REG8(0x5a), 0x04 },
++	{ CCI_REG8(0x5b), 0x08 },
++	{ CCI_REG8(0x5c), 0x20 },
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x1a), 0x09 },
++	{ CCI_REG8(0x1d), 0x13 },
++	{ CCI_REG8(0xfe), 0x10 },
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0xfe), 0x10 },
++	{ CCI_REG8(0xfe), 0x00 },
++	/* Gamma */
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x20), 0x55 },
++	{ CCI_REG8(0x33), 0x83 },
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0xdf), 0x06 },
++	{ CCI_REG8(0xe7), 0x18 },
++	{ CCI_REG8(0xe8), 0x20 },
++	{ CCI_REG8(0xe9), 0x16 },
++	{ CCI_REG8(0xea), 0x17 },
++	{ CCI_REG8(0xeb), 0x50 },
++	{ CCI_REG8(0xec), 0x6c },
++	{ CCI_REG8(0xed), 0x9b },
++	{ CCI_REG8(0xee), 0xd8 },
++	/* ISP */
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x80), 0x10 },
++	{ CCI_REG8(0x84), 0x01 },
++	{ CCI_REG8(0x88), 0x03 },
++	{ CCI_REG8(0x89), 0x03 },
++	{ CCI_REG8(0x8d), 0x03 },
++	{ CCI_REG8(0x8f), 0x14 },
++	{ CCI_REG8(0xad), 0x30 },
++	{ CCI_REG8(0x66), 0x2c },
++	{ CCI_REG8(0xbc), 0x49 },
++	{ CCI_REG8(0xc2), 0x7f },
++	{ CCI_REG8(0xc3), 0xff },
++	/* Crop window */
++	{ CCI_REG8(0x90), 0x01 },
++	{ CCI_REG8(0x92), 0x08 },
++	{ CCI_REG8(0x94), 0x09 },
++	{ CCI_REG8(0x95), 0x04 },
++	{ CCI_REG8(0x96), 0xc8 },
++	{ CCI_REG8(0x97), 0x06 },
++	{ CCI_REG8(0x98), 0x60 },
++	/* Gain */
++	{ CCI_REG8(0xb0), 0x90 },
++	{ CCI_REG8(0xb1), 0x01 },
++	{ CCI_REG8(0xb2), 0x00 },
++	{ CCI_REG8(0xb6), 0x00 },
++	/* Black level */
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x40), 0x22 },
++	{ CCI_REG8(0x41), 0x20 },
++	{ CCI_REG8(0x42), 0x02 },
++	{ CCI_REG8(0x43), 0x08 },
++	{ CCI_REG8(0x4e), 0x0f },
++	{ CCI_REG8(0x4f), 0xf0 },
++	{ CCI_REG8(0x58), 0x80 },
++	{ CCI_REG8(0x59), 0x80 },
++	{ CCI_REG8(0x5a), 0x80 },
++	{ CCI_REG8(0x5b), 0x80 },
++	{ CCI_REG8(0x5c), 0x00 },
++	{ CCI_REG8(0x5d), 0x00 },
++	{ CCI_REG8(0x5e), 0x00 },
++	{ CCI_REG8(0x5f), 0x00 },
++	{ CCI_REG8(0x6b), 0x01 },
++	{ CCI_REG8(0x6c), 0x00 },
++	{ CCI_REG8(0x6d), 0x0c },
++	/* White balance offset */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0xbf), 0x40 },
++	/* Dark sun */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0x68), 0x77 },
++	/* Defect correction */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0x60), 0x00 },
++	{ CCI_REG8(0x61), 0x10 },
++	{ CCI_REG8(0x62), 0x28 },
++	{ CCI_REG8(0x63), 0x10 },
++	{ CCI_REG8(0x64), 0x02 },
++	/* Lens shading */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0xa8), 0x60 },
++	{ CCI_REG8(0xa2), 0xd1 },
++	{ CCI_REG8(0xc8), 0x57 },
++	{ CCI_REG8(0xa1), 0xb8 },
++	{ CCI_REG8(0xa3), 0x91 },
++	{ CCI_REG8(0xc0), 0x50 },
++	{ CCI_REG8(0xd0), 0x05 },
++	{ CCI_REG8(0xd1), 0xb2 },
++	{ CCI_REG8(0xd2), 0x1f },
++	{ CCI_REG8(0xd3), 0x00 },
++	{ CCI_REG8(0xd4), 0x00 },
++	{ CCI_REG8(0xd5), 0x00 },
++	{ CCI_REG8(0xd6), 0x00 },
++	{ CCI_REG8(0xd7), 0x00 },
++	{ CCI_REG8(0xd8), 0x00 },
++	{ CCI_REG8(0xd9), 0x00 },
++	{ CCI_REG8(0xa4), 0x10 },
++	{ CCI_REG8(0xa5), 0x20 },
++	{ CCI_REG8(0xa6), 0x60 },
++	{ CCI_REG8(0xa7), 0x80 },
++	{ CCI_REG8(0xab), 0x18 },
++	{ CCI_REG8(0xc7), 0xc0 },
++	/* Analog black balance */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0x20), 0x02 },
++	{ CCI_REG8(0x21), 0x02 },
++	{ CCI_REG8(0x23), 0x42 },
++	/* MIPI */
++	{ CCI_REG8(0xfe), 0x03 },
++	{ CCI_REG8(0x02), 0x03 },
++	{ CCI_REG8(0x04), 0x80 },
++	{ CCI_REG8(0x11), 0x2b },
++	{ CCI_REG8(0x12), 0xf8 },
++	{ CCI_REG8(0x13), 0x07 },
++	{ CCI_REG8(0x15), 0x10 },
++	{ CCI_REG8(0x16), 0x29 },
++	{ CCI_REG8(0x17), 0xff },
++	{ CCI_REG8(0x19), 0xaa },
++	{ CCI_REG8(0x1a), 0x02 },
++	{ CCI_REG8(0x21), 0x02 },
++	{ CCI_REG8(0x22), 0x03 },
++	{ CCI_REG8(0x23), 0x0a },
++	{ CCI_REG8(0x24), 0x00 },
++	{ CCI_REG8(0x25), 0x12 },
++	{ CCI_REG8(0x26), 0x04 },
++	{ CCI_REG8(0x29), 0x04 },
++	{ CCI_REG8(0x2a), 0x02 },
++	{ CCI_REG8(0x2b), 0x04 },
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x3f), 0x00 },
++};
++
++static const struct cci_reg_sequence gc8034_3264x2448_regs[] = {
++	/* System */
++	{ CCI_REG8(0xf2), 0x00 },
++	{ CCI_REG8(0xf4), 0x80 },
++	{ CCI_REG8(0xf5), 0x19 },
++	{ CCI_REG8(0xf6), 0x44 },
++	{ CCI_REG8(0xf8), 0x63 },
++	{ CCI_REG8(0xfa), 0x45 },
++	{ CCI_REG8(0xf9), 0x00 },
++	{ CCI_REG8(0xf7), 0x95 },
++	{ CCI_REG8(0xfc), 0x00 },
++	{ CCI_REG8(0xfc), 0x00 },
++	{ CCI_REG8(0xfc), 0xea },
++	{ CCI_REG8(0xfe), 0x03 },
++	{ CCI_REG8(0x03), 0x9a },
++	{ CCI_REG8(0x18), 0x07 },
++	{ CCI_REG8(0x01), 0x07 },
++	{ CCI_REG8(0xfc), 0xee },
++	/* ISP */
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x80), 0x13 },
++	{ CCI_REG8(0xad), 0x00 },
++	/* Crop window */
++	{ CCI_REG8(0x90), 0x01 },
++	{ CCI_REG8(0x92), 0x08 },
++	{ CCI_REG8(0x94), 0x09 },
++	{ CCI_REG8(0x95), 0x09 },
++	{ CCI_REG8(0x96), 0x90 },
++	{ CCI_REG8(0x97), 0x0c },
++	{ CCI_REG8(0x98), 0xc0 },
++	/* Defect correction */
++	{ CCI_REG8(0xfe), 0x01 },
++	{ CCI_REG8(0x62), 0x60 },
++	{ CCI_REG8(0x63), 0x48 },
++	/* MIPI */
++	{ CCI_REG8(0xfe), 0x03 },
++	{ CCI_REG8(0x02), 0x03 },
++	{ CCI_REG8(0x04), 0x80 },
++	{ CCI_REG8(0x11), 0x2b },
++	{ CCI_REG8(0x12), 0xf0 },
++	{ CCI_REG8(0x13), 0x0f },
++	{ CCI_REG8(0x15), 0x10 },
++	{ CCI_REG8(0x16), 0x29 },
++	{ CCI_REG8(0x17), 0xff },
++	{ CCI_REG8(0x19), 0xaa },
++	{ CCI_REG8(0x1a), 0x02 },
++	{ CCI_REG8(0x21), 0x05 },
++	{ CCI_REG8(0x22), 0x06 },
++	{ CCI_REG8(0x23), 0x2b },
++	{ CCI_REG8(0x24), 0x00 },
++	{ CCI_REG8(0x25), 0x12 },
++	{ CCI_REG8(0x26), 0x07 },
++	{ CCI_REG8(0x29), 0x07 },
++	{ CCI_REG8(0x2a), 0x12 },
++	{ CCI_REG8(0x2b), 0x07 },
++	{ CCI_REG8(0xfe), 0x00 },
++	{ CCI_REG8(0x3f), 0x00 },
++};
++
++static const struct gc8034_mode gc8034_modes[] = {
++	{
++		/* 30 fps */
++		.crop = {
++			.left = 9,
++			.top = 8,
++			.width = 3264,
++			.height = 2448,
++		},
++		.hts = 4272,
++		.vts = 2500,
++		.exposure = 2246,
++		.regs = gc8034_3264x2448_regs,
++		.num_regs = ARRAY_SIZE(gc8034_3264x2448_regs),
++	},
++};
++
++/* The index is the value of the analog gain register. */
++static const struct gc8034_gain gc8034_gains[] = {
++	{
++		.gain = 64,
++		.page0 = { 0x55, 0x83 },
++		.page1 = { 0x06, 0x18, 0x20, 0x16, 0x17, 0x50, 0x6c, 0x9b, 0xd8 },
++	}, {
++		.gain = 88,
++		.page0 = { 0x55, 0x83 },
++		.page1 = { 0x06, 0x18, 0x20, 0x16, 0x17, 0x50, 0x6c, 0x9b, 0xd8 },
++	}, {
++		.gain = 125,
++		.page0 = { 0x4e, 0x84 },
++		.page1 = { 0x0c, 0x2e, 0x2d, 0x15, 0x19, 0x47, 0x70, 0x9f, 0xd8 },
++	}, {
++		.gain = 173,
++		.page0 = { 0x51, 0x80 },
++		.page1 = { 0x07, 0x28, 0x32, 0x22, 0x20, 0x49, 0x70, 0x91, 0xd9 },
++	}, {
++		.gain = 243,
++		.page0 = { 0x4d, 0x83 },
++		.page1 = { 0x0f, 0x3b, 0x3b, 0x1c, 0x1f, 0x47, 0x6f, 0x9b, 0xd3 },
++	}, {
++		.gain = 345,
++		.page0 = { 0x50, 0x83 },
++		.page1 = { 0x08, 0x35, 0x46, 0x1e, 0x22, 0x4c, 0x70, 0x9a, 0xd2 },
++	}, {
++		.gain = 490,
++		.page0 = { 0x52, 0x80 },
++		.page1 = { 0x0c, 0x35, 0x3a, 0x2b, 0x2d, 0x4c, 0x67, 0x8d, 0xc0 },
++	},
++};
++
++static inline struct gc8034 *to_gc8034(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct gc8034, sd);
++}
++
++static const struct gc8034_mode *gc8034_find_mode(u32 width, u32 height)
++{
++	return v4l2_find_nearest_size(gc8034_modes, ARRAY_SIZE(gc8034_modes),
++				      crop.width, crop.height, width, height);
++}
++
++static int gc8034_set_exposure(struct gc8034 *gc8034, u32 exposure)
++{
++	int ret = 0;
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_EXPOSURE_H, exposure >> 8, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_EXPOSURE_L, exposure & 0xff, &ret);
++
++	return ret;
++}
++
++static int gc8034_set_vblank(struct gc8034 *gc8034, u32 vblank)
++{
++	u32 vb = vblank - GC8034_VB_OFFSET;
++	int ret = 0;
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_VB_H, vb >> 8, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_VB_L, vb & 0xff, &ret);
++
++	return ret;
++}
++
++/*
++ * The analog gain has seven steps. The digital gain fills the space between
++ * them and extends the range.
++ */
++static int gc8034_set_gain(struct gc8034 *gc8034, u32 gain)
++{
++	const struct gc8034_gain *step;
++	unsigned int again, i;
++	int ret = 0;
++	u32 dgain;
++
++	for (again = ARRAY_SIZE(gc8034_gains) - 1; again > 0; again--)
++		if (gain >= gc8034_gains[again].gain)
++			break;
++
++	step = &gc8034_gains[again];
++	dgain = 256 * gain / step->gain;
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_AGAIN, again, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_DGAIN_INT, dgain >> 8, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_DGAIN_FRAC, dgain & 0xff, &ret);
++	cci_write(gc8034->regmap, CCI_REG8(0x20), step->page0[0], &ret);
++	cci_write(gc8034->regmap, CCI_REG8(0x33), step->page0[1], &ret);
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 1, &ret);
++	cci_write(gc8034->regmap, CCI_REG8(0xdf), step->page1[0], &ret);
++	for (i = 1; i < ARRAY_SIZE(step->page1); i++)
++		cci_write(gc8034->regmap, CCI_REG8(0xe7 + i - 1),
++			  step->page1[i], &ret);
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++
++	return ret;
++}
++
++static int gc8034_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct gc8034 *gc8034 = container_of(ctrl->handler, struct gc8034,
++					     ctrls);
++	const struct v4l2_mbus_framefmt *format;
++	struct v4l2_subdev_state *state;
++	int ret;
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		s64 max;
++
++		state = v4l2_subdev_get_locked_active_state(&gc8034->sd);
++		format = v4l2_subdev_state_get_format(state, 0);
++		max = format->height + ctrl->val - GC8034_EXPOSURE_MARGIN;
++
++		ret = __v4l2_ctrl_modify_range(gc8034->exposure,
++					       gc8034->exposure->minimum, max,
++					       gc8034->exposure->step,
++					       gc8034->exposure->default_value);
++		if (ret)
++			return ret;
++	}
++
++	if (!pm_runtime_get_if_active(gc8034->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		ret = gc8034_set_exposure(gc8034, ctrl->val);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = gc8034_set_gain(gc8034, ctrl->val);
++		break;
++	case V4L2_CID_VBLANK:
++		ret = gc8034_set_vblank(gc8034, ctrl->val);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put_autosuspend(gc8034->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops gc8034_ctrl_ops = {
++	.s_ctrl = gc8034_set_ctrl,
++};
++
++static int gc8034_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	const struct v4l2_mbus_framefmt *format;
++	struct gc8034 *gc8034 = to_gc8034(sd);
++	const struct gc8034_mode *mode;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(gc8034->dev);
++	if (ret)
++		return ret;
++
++	format = v4l2_subdev_state_get_format(state, 0);
++	mode = gc8034_find_mode(format->width, format->height);
++
++	cci_multi_reg_write(gc8034->regmap, gc8034_init_regs,
++			    ARRAY_SIZE(gc8034_init_regs), &ret);
++	cci_multi_reg_write(gc8034->regmap, mode->regs, mode->num_regs, &ret);
++	if (ret) {
++		dev_err(gc8034->dev, "failed to write the mode: %d\n", ret);
++		goto err_rpm_put;
++	}
++
++	ret = __v4l2_ctrl_handler_setup(&gc8034->ctrls);
++	if (ret)
++		goto err_rpm_put;
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_MODE, GC8034_MODE_STREAMING, &ret);
++	if (ret) {
++		dev_err(gc8034->dev, "failed to start streaming: %d\n", ret);
++		goto err_rpm_put;
++	}
++
++	return 0;
++
++err_rpm_put:
++	pm_runtime_put_autosuspend(gc8034->dev);
++	return ret;
++}
++
++static int gc8034_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct gc8034 *gc8034 = to_gc8034(sd);
++	int ret = 0;
++
++	cci_write(gc8034->regmap, GC8034_REG_PAGE, 0, &ret);
++	cci_write(gc8034->regmap, GC8034_REG_MODE, GC8034_MODE_STANDBY, &ret);
++	if (ret)
++		dev_err(gc8034->dev, "failed to stop streaming: %d\n", ret);
++
++	pm_runtime_put_autosuspend(gc8034->dev);
++
++	return 0;
++}
++
++static int gc8034_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++
++	code->code = GC8034_MBUS_CODE;
++
++	return 0;
++}
++
++static int gc8034_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->code != GC8034_MBUS_CODE ||
++	    fse->index >= ARRAY_SIZE(gc8034_modes))
++		return -EINVAL;
++
++	fse->min_width = gc8034_modes[fse->index].crop.width;
++	fse->max_width = fse->min_width;
++	fse->min_height = gc8034_modes[fse->index].crop.height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++/* There is one mode, so the ranges of the controls do not change. */
++static int gc8034_set_fmt(struct v4l2_subdev *sd,
++			  struct v4l2_subdev_state *state,
++			  struct v4l2_subdev_format *fmt)
++{
++	const struct gc8034_mode *mode;
++
++	mode = gc8034_find_mode(fmt->format.width, fmt->format.height);
++
++	fmt->format.width = mode->crop.width;
++	fmt->format.height = mode->crop.height;
++	fmt->format.code = GC8034_MBUS_CODE;
++	fmt->format.field = V4L2_FIELD_NONE;
++	fmt->format.colorspace = V4L2_COLORSPACE_RAW;
++	fmt->format.ycbcr_enc = V4L2_YCBCR_ENC_601;
++	fmt->format.quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->format.xfer_func = V4L2_XFER_FUNC_NONE;
++
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
++
++	return 0;
++}
++
++static int gc8034_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		sel->r = *v4l2_subdev_state_get_crop(state, 0);
++		return 0;
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++		sel->r = gc8034_modes[0].crop;
++		return 0;
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = GC8034_NATIVE_WIDTH;
++		sel->r.height = GC8034_NATIVE_HEIGHT;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int gc8034_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.format = {
++			.width = gc8034_modes[0].crop.width,
++			.height = gc8034_modes[0].crop.height,
++		},
++	};
++
++	return gc8034_set_fmt(sd, state, &fmt);
++}
++
++static const struct v4l2_subdev_video_ops gc8034_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops gc8034_pad_ops = {
++	.enum_mbus_code = gc8034_enum_mbus_code,
++	.enum_frame_size = gc8034_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = gc8034_set_fmt,
++	.get_selection = gc8034_get_selection,
++	.enable_streams = gc8034_enable_streams,
++	.disable_streams = gc8034_disable_streams,
++};
++
++static const struct v4l2_subdev_ops gc8034_subdev_ops = {
++	.video = &gc8034_video_ops,
++	.pad = &gc8034_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops gc8034_internal_ops = {
++	.init_state = gc8034_init_state,
++};
++
++static const struct media_entity_operations gc8034_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static int gc8034_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct gc8034 *gc8034 = to_gc8034(sd);
++	int ret;
++
++	ret = regulator_bulk_enable(GC8034_NUM_DIGITAL_SUPPLIES,
++				    gc8034->supplies);
++	if (ret) {
++		dev_err(dev, "failed to enable the digital supplies: %d\n",
++			ret);
++		return ret;
++	}
++	fsleep(USEC_PER_MSEC);
++
++	ret = regulator_enable(gc8034->supplies[GC8034_AVDD].consumer);
++	if (ret) {
++		dev_err(dev, "failed to enable the analog supply: %d\n", ret);
++		regulator_bulk_disable(GC8034_NUM_DIGITAL_SUPPLIES,
++				       gc8034->supplies);
++		return ret;
++	}
++	fsleep(USEC_PER_MSEC);
++
++	ret = clk_prepare_enable(gc8034->xclk);
++	if (ret) {
++		dev_err(dev, "failed to enable the clock: %d\n", ret);
++		regulator_bulk_disable(ARRAY_SIZE(gc8034->supplies),
++				       gc8034->supplies);
++		return ret;
++	}
++	fsleep(USEC_PER_MSEC);
++
++	gpiod_set_value_cansleep(gc8034->powerdown_gpio, 0);
++	fsleep(USEC_PER_MSEC);
++	gpiod_set_value_cansleep(gc8034->reset_gpio, 0);
++	fsleep(USEC_PER_MSEC);
++
++	return 0;
++}
++
++static int gc8034_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct gc8034 *gc8034 = to_gc8034(sd);
++
++	gpiod_set_value_cansleep(gc8034->powerdown_gpio, 1);
++	gpiod_set_value_cansleep(gc8034->reset_gpio, 1);
++	clk_disable_unprepare(gc8034->xclk);
++	regulator_bulk_disable(ARRAY_SIZE(gc8034->supplies), gc8034->supplies);
++
++	return 0;
++}
++
++static int gc8034_identify(struct gc8034 *gc8034)
++{
++	u64 high, low;
++	int ret = 0;
++
++	cci_read(gc8034->regmap, GC8034_REG_CHIP_ID_H, &high, &ret);
++	cci_read(gc8034->regmap, GC8034_REG_CHIP_ID_L, &low, &ret);
++	if (ret)
++		return dev_err_probe(gc8034->dev, ret,
++				     "failed to read the chip ID\n");
++
++	if ((high << 8 | low) != GC8034_CHIP_ID)
++		return dev_err_probe(gc8034->dev, -ENODEV,
++				     "unexpected chip ID 0x%02llx%02llx\n",
++				     high, low);
++
++	return 0;
++}
++
++static int gc8034_check_endpoint(struct gc8034 *gc8034)
++{
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	struct fwnode_handle *ep;
++	unsigned long bitmap;
++	int ret;
++
++	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(gc8034->dev), 0, 0, 0);
++	if (!ep)
++		return dev_err_probe(gc8034->dev, -EINVAL,
++				     "no endpoint found\n");
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return dev_err_probe(gc8034->dev, ret,
++				     "failed to parse the endpoint\n");
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != GC8034_DATA_LANES) {
++		ret = dev_err_probe(gc8034->dev, -EINVAL,
++				    "only 4 data lanes are supported\n");
++		goto out_free;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(gc8034->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       gc8034_link_freqs,
++				       ARRAY_SIZE(gc8034_link_freqs), &bitmap);
++
++out_free:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++	return ret;
++}
++
++static int gc8034_init_controls(struct gc8034 *gc8034)
++{
++	const struct gc8034_mode *mode = &gc8034_modes[0];
++	struct v4l2_ctrl_handler *hdl = &gc8034->ctrls;
++	struct v4l2_fwnode_device_properties props;
++	struct v4l2_ctrl *ctrl;
++	u32 blank;
++	int ret;
++
++	ret = v4l2_fwnode_device_parse(gc8034->dev, &props);
++	if (ret)
++		return ret;
++
++	v4l2_ctrl_handler_init(hdl, 8);
++
++	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ,
++				      ARRAY_SIZE(gc8034_link_freqs) - 1, 0,
++				      gc8034_link_freqs);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, GC8034_PIXEL_RATE,
++			  GC8034_PIXEL_RATE, 1, GC8034_PIXEL_RATE);
++
++	blank = mode->hts - mode->crop.width;
++	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK, blank, blank, 1,
++				 blank);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	blank = mode->vts - mode->crop.height;
++	v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_VBLANK, blank,
++			  GC8034_VTS_MAX - mode->crop.height, 1, blank);
++
++	gc8034->exposure =
++		v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_EXPOSURE,
++				  GC8034_EXPOSURE_MIN,
++				  mode->vts - GC8034_EXPOSURE_MARGIN,
++				  GC8034_EXPOSURE_STEP, mode->exposure);
++
++	v4l2_ctrl_new_std(hdl, &gc8034_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  GC8034_GAIN_MIN, GC8034_GAIN_MAX, GC8034_GAIN_STEP,
++			  GC8034_GAIN_MIN);
++
++	v4l2_ctrl_new_fwnode_properties(hdl, NULL, &props);
++
++	if (hdl->error) {
++		ret = hdl->error;
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++
++	gc8034->sd.ctrl_handler = hdl;
++
++	return 0;
++}
++
++static int gc8034_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct gc8034 *gc8034;
++	unsigned long rate;
++	unsigned int i;
++	int ret;
++
++	gc8034 = devm_kzalloc(dev, sizeof(*gc8034), GFP_KERNEL);
++	if (!gc8034)
++		return -ENOMEM;
++
++	gc8034->dev = dev;
++
++	ret = gc8034_check_endpoint(gc8034);
++	if (ret)
++		return ret;
++
++	gc8034->regmap = devm_cci_regmap_init_i2c(client, 8);
++	if (IS_ERR(gc8034->regmap))
++		return dev_err_probe(dev, PTR_ERR(gc8034->regmap),
++				     "failed to init the register map\n");
++
++	gc8034->xclk = devm_v4l2_sensor_clk_get(dev, NULL);
++	if (IS_ERR(gc8034->xclk))
++		return dev_err_probe(dev, PTR_ERR(gc8034->xclk),
++				     "failed to get the clock\n");
++
++	rate = clk_get_rate(gc8034->xclk);
++	if (rate != GC8034_XCLK_FREQ)
++		return dev_err_probe(dev, -EINVAL,
++				     "clock rate %lu is not supported\n", rate);
++
++	for (i = 0; i < ARRAY_SIZE(gc8034->supplies); i++)
++		gc8034->supplies[i].supply = gc8034_supply_names[i];
++
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(gc8034->supplies),
++				      gc8034->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get the supplies\n");
++
++	gc8034->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(gc8034->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(gc8034->reset_gpio),
++				     "failed to get the reset GPIO\n");
++
++	gc8034->powerdown_gpio = devm_gpiod_get_optional(dev, "powerdown",
++							 GPIOD_OUT_HIGH);
++	if (IS_ERR(gc8034->powerdown_gpio))
++		return dev_err_probe(dev, PTR_ERR(gc8034->powerdown_gpio),
++				     "failed to get the power-down GPIO\n");
++
++	v4l2_i2c_subdev_init(&gc8034->sd, client, &gc8034_subdev_ops);
++	gc8034->sd.internal_ops = &gc8034_internal_ops;
++	gc8034->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	gc8034->sd.entity.ops = &gc8034_entity_ops;
++	gc8034->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++
++	ret = gc8034_power_on(dev);
++	if (ret)
++		return ret;
++
++	ret = gc8034_identify(gc8034);
++	if (ret)
++		goto err_power_off;
++
++	ret = gc8034_init_controls(gc8034);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to init the controls\n");
++		goto err_power_off;
++	}
++
++	gc8034->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&gc8034->sd.entity, 1, &gc8034->pad);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to init the pad\n");
++		goto err_ctrls;
++	}
++
++	gc8034->sd.state_lock = gc8034->ctrls.lock;
++	ret = v4l2_subdev_init_finalize(&gc8034->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to init the sub-device\n");
++		goto err_entity;
++	}
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&gc8034->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to register the sub-device\n");
++		goto err_rpm;
++	}
++
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_idle(dev);
++
++	return 0;
++
++err_rpm:
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
++	v4l2_subdev_cleanup(&gc8034->sd);
++err_entity:
++	media_entity_cleanup(&gc8034->sd.entity);
++err_ctrls:
++	v4l2_ctrl_handler_free(&gc8034->ctrls);
++err_power_off:
++	gc8034_power_off(dev);
++
++	return ret;
++}
++
++static void gc8034_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct gc8034 *gc8034 = to_gc8034(sd);
++	struct device *dev = &client->dev;
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&gc8034->ctrls);
++
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_disable(dev);
++	if (!pm_runtime_status_suspended(dev)) {
++		gc8034_power_off(dev);
++		pm_runtime_set_suspended(dev);
++	}
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(gc8034_pm_ops, gc8034_power_off,
++				 gc8034_power_on, NULL);
++
++static const struct of_device_id gc8034_of_match[] = {
++	{ .compatible = "galaxycore,gc8034" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, gc8034_of_match);
++
++static struct i2c_driver gc8034_i2c_driver = {
++	.driver = {
++		.name = "gc8034",
++		.of_match_table = gc8034_of_match,
++		.pm = pm_ptr(&gc8034_pm_ops),
++	},
++	.probe = gc8034_probe,
++	.remove = gc8034_remove,
++};
++module_i2c_driver(gc8034_i2c_driver);
++
++MODULE_DESCRIPTION("GalaxyCore GC8034 image sensor driver");
++MODULE_LICENSE("GPL");

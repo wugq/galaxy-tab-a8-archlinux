@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 08:52:18 +0000
+Subject: [PATCH] media: sprd: camsys: Finish the DMA of the metadata queues on
+ stop
+
+The queues for the statistics and the lens shading table can stop while the
+DCAM runs. They gave back the buffers for the present and the next frame at
+once, although the DCAM still used their addresses.
+
+Let the DCAM finish these buffers first, which takes up to two frames. If
+it does not, or if it is stuck, keep the memory and its mapping, as for the
+pictures.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/camsys.h  |  9 ++++-
+ drivers/media/platform/sprd/camsys/capture.c |  3 +-
+ drivers/media/platform/sprd/camsys/dcam.c    | 38 +++++++++++++++++++-
+ drivers/media/platform/sprd/camsys/lsc.c     | 17 +++++++++
+ drivers/media/platform/sprd/camsys/stats.c   | 17 +++++++++
+ 5 files changed, 80 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/camsys.h b/drivers/media/platform/sprd/camsys/camsys.h
+index 7ab6bc2..499a909 100644
+--- a/drivers/media/platform/sprd/camsys/camsys.h
++++ b/drivers/media/platform/sprd/camsys/camsys.h
+@@ -8,6 +8,7 @@
+ 
+ #include <dt-bindings/media/sprd-camsys.h>
+ #include <linux/list.h>
++#include <linux/wait.h>
+ #include <media/media-device.h>
+ #include <media/v4l2-device.h>
+ #include <media/videobuf2-v4l2.h>
+@@ -209,6 +210,9 @@ struct sprd_dcam {
+ 	unsigned int num_errors;
+ 
+ 	unsigned int sequence;
++
++	/* Woken up for each frame and after the stop */
++	wait_queue_head_t frame_wait;
+ };
+ 
+ typedef void (*sprd_dcam_cfg_handler_t)(struct sprd_dcam *dcam,
+@@ -326,7 +330,10 @@ void sprd_stats_vdev_unregister(struct sprd_stats_vdev *cap);
+ 
+ void sprd_dcam_sof(struct sprd_dcam *dcam);
+ 
+-void sprd_capture_keep_buffers(struct sprd_capture_vdev *cap);
++void sprd_dcam_finish_dma(struct sprd_dcam *dcam, struct vb2_queue *q,
++			  bool (*is_done)(struct vb2_queue *q));
++
++void sprd_keep_buffers(struct vb2_queue *q);
+ 
+ void sprd_config_next_frame(struct sprd_dcam *dcam);
+ 
+diff --git a/drivers/media/platform/sprd/camsys/capture.c b/drivers/media/platform/sprd/camsys/capture.c
+index 38f32d0..2e3bf85 100644
+--- a/drivers/media/platform/sprd/camsys/capture.c
++++ b/drivers/media/platform/sprd/camsys/capture.c
+@@ -276,9 +276,8 @@ static void sprd_cap_park_ancillary_lenses(struct media_device *mdev,
+  *
+  * The caller holds the lock of the queue.
+  */
+-void sprd_capture_keep_buffers(struct sprd_capture_vdev *cap)
++void sprd_keep_buffers(struct vb2_queue *q)
+ {
+-	struct vb2_queue *q = &cap->queue;
+ 	struct vb2_buffer *vb;
+ 	unsigned int i;
+ 
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index d33c5a2..bae8810 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -52,6 +52,8 @@ void sprd_dcam_sof(struct sprd_dcam *dcam)
+ 	 * processed.
+ 	 */
+ 	sprd_dcam_next_frame(dcam);
++
++	wake_up(&dcam->frame_wait);
+ }
+ 
+ static int sprd_dcam_s_power(struct v4l2_subdev *sd, int enable)
+@@ -138,6 +140,38 @@ static int sprd_dcam_wait_idle(struct sprd_dcam *dcam)
+ 	return ret;
+ }
+ 
++/*
++ * Wait until the DCAM does not use the buffers of a metadata queue any more. This
++ * takes up to two frames, because the buffer for the next frame is set in advance.
++ * When no frames come or the DCAM is stuck, it can still use them later: keep them.
++ *
++ * The caller holds the lock of the queue, and has emptied its list of buffers, so
++ * that the next frame does not take a new one.
++ */
++void sprd_dcam_finish_dma(struct sprd_dcam *dcam, struct vb2_queue *q,
++			  bool (*is_done)(struct vb2_queue *q))
++{
++	struct sprd_camsys *cs = dcam->camsys;
++	bool is_idle;
++
++	if (wait_event_timeout(dcam->frame_wait, is_done(q) ||
++			       !test_bit(dcam->index, &cs->running_dcams),
++			       HZ) && is_done(q))
++		return;
++
++	/* A stop holds this lock until it is known whether the DCAM is idle. */
++	mutex_lock(&cs->axi_lock);
++	is_idle = !cs->stuck && !test_bit(dcam->index, &cs->running_dcams);
++	mutex_unlock(&cs->axi_lock);
++
++	if (is_idle)
++		return;
++
++	dev_warn(dcam->dev, "dcam%d still uses metadata buffers, keeping them\n",
++		 dcam->index);
++	sprd_keep_buffers(q);
++}
++
+ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct sprd_dcam *dcam = container_of(sd, struct sprd_dcam, subdev);
+@@ -201,9 +235,10 @@ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ 		if (!ret)
+ 			reset_control_assert(dcam->reset);
+ 		mutex_unlock(&cs->axi_lock);
++		wake_up(&dcam->frame_wait);
+ 
+ 		if (ret)
+-			sprd_capture_keep_buffers(&dcam->capture);
++			sprd_keep_buffers(&dcam->capture.queue);
+ 	}
+ 
+ 	return 0;
+@@ -361,6 +396,7 @@ int sprd_dcam_register(struct sprd_camsys *cs, unsigned int index)
+ 	dcam->dev = &cs->pdev->dev;
+ 	dcam->index = index;
+ 	spin_lock_init(&dcam->int_lock);
++	init_waitqueue_head(&dcam->frame_wait);
+ 
+ 	v4l2_subdev_init(sd, &sprd_dcam_subdev_ops);
+ 	snprintf(sd->name, sizeof(sd->name), "sprd_dcam%d", index);
+diff --git a/drivers/media/platform/sprd/camsys/lsc.c b/drivers/media/platform/sprd/camsys/lsc.c
+index 6bcc778..734430a 100644
+--- a/drivers/media/platform/sprd/camsys/lsc.c
++++ b/drivers/media/platform/sprd/camsys/lsc.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/cleanup.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-mc.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -94,10 +95,20 @@ static void sprd_lsc_buf_queue(struct vb2_buffer *vb)
+ 	spin_unlock_irqrestore(&lsc->buf_lock, flags);
+ }
+ 
++static bool sprd_lsc_is_done(struct vb2_queue *q)
++{
++	struct sprd_lsc_vdev *lsc = to_sprd_lsc_vdev(q);
++
++	guard(spinlock_irqsave)(&lsc->buf_lock);
++
++	return !lsc->current_buf;
++}
++
+ static void sprd_lsc_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct sprd_lsc_vdev *lsc =
+ 		container_of(q, struct sprd_lsc_vdev, queue);
++	struct sprd_dcam *dcam = container_of(lsc, struct sprd_dcam, lsc);
+ 	struct sprd_lsc_buffer *buf;
+ 	unsigned long flags;
+ 
+@@ -109,6 +120,12 @@ static void sprd_lsc_stop_streaming(struct vb2_queue *q)
+ 		vb2_buffer_done(&buf->vbuf.vb2_buf, VB2_BUF_STATE_ERROR);
+ 	}
+ 
++	spin_unlock_irqrestore(&lsc->buf_lock, flags);
++
++	sprd_dcam_finish_dma(dcam, q, sprd_lsc_is_done);
++
++	spin_lock_irqsave(&lsc->buf_lock, flags);
++
+ 	if (lsc->current_buf) {
+ 		vb2_buffer_done(&lsc->current_buf->vbuf.vb2_buf, VB2_BUF_STATE_ERROR);
+ 		lsc->current_buf = NULL;
+diff --git a/drivers/media/platform/sprd/camsys/stats.c b/drivers/media/platform/sprd/camsys/stats.c
+index 84863b5..5825942 100644
+--- a/drivers/media/platform/sprd/camsys/stats.c
++++ b/drivers/media/platform/sprd/camsys/stats.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/cleanup.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-mc.h>
+ #include <media/videobuf2-dma-contig.h>
+@@ -98,9 +99,19 @@ static void sprd_stats_buf_queue(struct vb2_buffer *vb)
+ 	spin_unlock_irqrestore(&stats->buf_lock, flags);
+ }
+ 
++static bool sprd_stats_is_done(struct vb2_queue *q)
++{
++	struct sprd_stats_vdev *stats = to_sprd_stats_vdev(q);
++
++	guard(spinlock_irqsave)(&stats->buf_lock);
++
++	return !stats->current_buf && !stats->next_buf;
++}
++
+ static void sprd_stats_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct sprd_stats_vdev *stats = to_sprd_stats_vdev(q);
++	struct sprd_dcam *dcam = container_of(stats, struct sprd_dcam, stats);
+ 	struct sprd_stats_buffer *buf;
+ 	unsigned long flags;
+ 
+@@ -113,6 +124,12 @@ static void sprd_stats_stop_streaming(struct vb2_queue *q)
+ 		vb2_buffer_done(&buf->vbuf.vb2_buf, VB2_BUF_STATE_ERROR);
+ 	}
+ 
++	spin_unlock_irqrestore(&stats->buf_lock, flags);
++
++	sprd_dcam_finish_dma(dcam, q, sprd_stats_is_done);
++
++	spin_lock_irqsave(&stats->buf_lock, flags);
++
+ 	if (stats->current_buf) {
+ 		vb2_buffer_done(&stats->current_buf->vbuf.vb2_buf,
+ 				VB2_BUF_STATE_ERROR);

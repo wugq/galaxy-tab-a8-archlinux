@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:58 +0000
+Subject: [PATCH] media: sprd: camsys: Bypass the unused blocks of the UMS512
+ DCAM
+
+The driver only bypasses the AE and AF statistics. The driver of Unisoc
+bypasses every block after a reset and clears the pending interrupts.
+Without that, blocks with a DMA of their own, such as the lens shading
+table, the histogram, or the defective pixel map, depend on the reset
+values and can use the address 0.
+
+Do the same on the UMS512. Leave the UMS9230 as it is.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/camsys.h   |  1 +
+ drivers/media/platform/sprd/camsys/dcam.c     |  3 ++
+ .../media/platform/sprd/camsys/hw-ums512.c    | 49 +++++++++++++++++++
+ 3 files changed, 53 insertions(+)
+
+diff --git a/drivers/media/platform/sprd/camsys/camsys.h b/drivers/media/platform/sprd/camsys/camsys.h
+index 3c12600..129779e 100644
+--- a/drivers/media/platform/sprd/camsys/camsys.h
++++ b/drivers/media/platform/sprd/camsys/camsys.h
+@@ -262,6 +262,7 @@ struct sprd_camsys_hardware {
+ 	const struct sprd_dcam_hw_ops *dcam_ops;
+ 	void (*axi_init)(struct sprd_camsys *cs);
+ 	int (*wait_dcam_idle)(struct sprd_dcam *dcam);
++	void (*init_dcam)(struct sprd_dcam *dcam);
+ 	bool fixed_csi_dcam;
+ 	unsigned int max_width;
+ 	unsigned int max_height;
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 7c14f67..77d5c62 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -123,6 +123,9 @@ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ 		udelay(10);
+ 		reset_control_deassert(dcam->reset);
+ 
++		if (dcam->camsys->hw->init_dcam)
++			dcam->camsys->hw->init_dcam(dcam);
++
+ 		sd_state = v4l2_subdev_lock_and_get_active_state(sd);
+ 		sink_fmt = v4l2_subdev_state_get_format(sd_state,
+ 							SPRD_DCAM_PAD_INPUT);
+diff --git a/drivers/media/platform/sprd/camsys/hw-ums512.c b/drivers/media/platform/sprd/camsys/hw-ums512.c
+index 568eaa7..3ac966b 100644
+--- a/drivers/media/platform/sprd/camsys/hw-ums512.c
++++ b/drivers/media/platform/sprd/camsys/hw-ums512.c
+@@ -11,6 +11,7 @@
+ 
+ #include "camsys.h"
+ #include "csi-regs.h"
++#include "dcam-regs-ums9230.h"
+ 
+ /* Platform-specific syscon registers */
+ #define UMS512_MM_AHB_CSI_PHY_SEL		0x0030
+@@ -28,6 +29,8 @@
+ #define UMS512_DCAM_AXIM_AQOS_MASK		0x0030ffff
+ #define UMS512_DCAM_AXIM_AQOS_DEFAULT		0x00000877
+ 
++#define UMS512_DCAM_GTM_GLB_CTRL		0x0520
++
+ #define UMS512_DCAM_AXIM_DBG_STS		0x0004
+ #define UMS512_DCAM_AXIM_DBG_BUSY(dcam)		BIT(12 + (dcam))
+ 
+@@ -215,6 +218,51 @@ static int ums512_wait_dcam_idle(struct sprd_dcam *dcam)
+ 				  500, 100000);
+ }
+ 
++/*
++ * Blocks that this driver does not use, or that it enables later. After a
++ * reset some of them can be active and access the memory at address 0.
++ */
++static const struct {
++	u16 reg;
++	u32 mask;
++	u32 val;
++} ums512_dcam_init_bits[] = {
++	{ DCAM_FBC_CTRL, BIT(0), 0 },
++	/* The merging of 4 pixels has its bypass in the Bayer register. */
++	{ DCAM_BAYER_INFO_CFG, BIT(0), BIT(0) },
++	{ DCAM_BLC_PARA_R_B, DCAM_BLC_BYPASS, DCAM_BLC_BYPASS },
++	{ DCAM_ISP_RGBG_YRANDOM_PARAMETER0, GENMASK(1, 0), GENMASK(1, 0) },
++	{ DCAM_PDAF_CONTROL, GENMASK(1, 0), 0 },
++	{ DCAM_ISP_PPI_PARAM, BIT(0), BIT(0) },
++	{ DCAM_LSCM_FRM_CTRL0, BIT(0), BIT(0) },
++	{ DCAM_LENS_LOAD_ENABLE, DCAM_LENS_BYPASS, DCAM_LENS_BYPASS },
++	{ DCAM_AEM_FRM_CTRL0, DCAM_AEM_BYPASS, DCAM_AEM_BYPASS },
++	{ DCAM_HIST_FRM_CTRL0, BIT(0), BIT(0) },
++	{ DCAM_ISP_AFL_FRM_CTRL0, BIT(0), BIT(0) },
++	{ DCAM_ISP_AFL_PARAM0, BIT(1), BIT(1) },
++	{ DCAM_CROP0_START, BIT(31), 0 },
++	{ DCAM_ISP_AWBC_GAIN0, DCAM_ISP_AWBC_BYPASS, DCAM_ISP_AWBC_BYPASS },
++	{ DCAM_ISP_BPC_PARAM, BIT(0), BIT(0) },
++	{ DCAM_ISP_AFM_FRM_CTRL0, DCAM_ISP_AFM_BYPASS, DCAM_ISP_AFM_BYPASS },
++	{ DCAM_NR3_FAST_ME_PARAM, GENMASK(31, 0), 0x109 },
++	{ UMS512_DCAM_GTM_GLB_CTRL, BIT(0), 0 },
++};
++
++static void ums512_init_dcam(struct sprd_dcam *dcam)
++{
++	unsigned int i;
++	u32 val;
++
++	writel(0xffffffff, dcam->regs + DCAM_INT_CLR);
++
++	for (i = 0; i < ARRAY_SIZE(ums512_dcam_init_bits); i++) {
++		val = readl(dcam->regs + ums512_dcam_init_bits[i].reg);
++		val &= ~ums512_dcam_init_bits[i].mask;
++		val |= ums512_dcam_init_bits[i].val;
++		writel(val, dcam->regs + ums512_dcam_init_bits[i].reg);
++	}
++}
++
+ static const struct sprd_csi_hw_ops ums512_csi_ops = {
+ 	.power_phy = ums512_csi_power_phy,
+ 	.setup_phy = ums512_csi_setup_phy,
+@@ -226,6 +274,7 @@ const struct sprd_camsys_hardware ums512_camsys_info = {
+ 	.dcam_ops = &ums9230_dcam_ops,
+ 	.axi_init = ums512_axi_init,
+ 	.wait_dcam_idle = ums512_wait_dcam_idle,
++	.init_dcam = ums512_init_dcam,
+ 	.fixed_csi_dcam = true,
+ 	.max_width = 4672,
+ 	.max_height = 3504,

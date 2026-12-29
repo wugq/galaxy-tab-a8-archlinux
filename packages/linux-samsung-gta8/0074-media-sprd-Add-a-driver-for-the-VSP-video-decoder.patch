@@ -1,0 +1,3755 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 10:28:10 +0000
+Subject: [PATCH] media: sprd: Add a driver for the VSP video decoder
+
+The VSP of the UMS512 decodes H.264 slice by slice. Add a stateless V4L2
+decoder for progressive 8 bit 4:2:0 video: Constrained Baseline, Main, and
+High, up to 1920x1088, or 1088x1920 for portrait video.
+
+The hardware gets each slice with parsed headers, so the driver reads the
+slice headers itself. It works frame based with Annex B, with and without
+requests.
+
+The driver refuses pictures with a width that is not a multiple of 64. The
+hardware writes the rows without a gap, and a GPU cannot use that.
+
+The register values for Baseline come from the driver of
+EberhartLeberhart for the UMS9230 in the Xiaomi Redmi A5, commit
+d27cb428dd80. The table of the CABAC contexts comes from the rkvdec
+driver, Copyright (C) 2019, 2023 Collabora, Ltd.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/Kconfig           |    1 +
+ drivers/media/platform/sprd/Makefile          |    1 +
+ drivers/media/platform/sprd/vsp/Kconfig       |   21 +
+ drivers/media/platform/sprd/vsp/Makefile      |    4 +
+ .../media/platform/sprd/vsp/sprd-vsp-cabac.c  |  532 ++++++++
+ .../media/platform/sprd/vsp/sprd-vsp-core.c   | 1166 +++++++++++++++++
+ .../platform/sprd/vsp/sprd-vsp-h264-parse.c   |  522 ++++++++
+ .../platform/sprd/vsp/sprd-vsp-h264-parse.h   |   97 ++
+ .../media/platform/sprd/vsp/sprd-vsp-h264.c   |  864 ++++++++++++
+ .../media/platform/sprd/vsp/sprd-vsp-regs.h   |  230 ++++
+ drivers/media/platform/sprd/vsp/sprd-vsp.h    |  202 +++
+ 11 files changed, 3640 insertions(+)
+ create mode 100644 drivers/media/platform/sprd/vsp/Kconfig
+ create mode 100644 drivers/media/platform/sprd/vsp/Makefile
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-cabac.c
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-core.c
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.c
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.h
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-h264.c
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-regs.h
+ create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp.h
+
+diff --git a/drivers/media/platform/sprd/Kconfig b/drivers/media/platform/sprd/Kconfig
+index d9ebfc6..614c113 100644
+--- a/drivers/media/platform/sprd/Kconfig
++++ b/drivers/media/platform/sprd/Kconfig
+@@ -4,3 +4,4 @@ comment "Unisoc media platform drivers"
+ 
+ source "drivers/media/platform/sprd/camsys/Kconfig"
+ source "drivers/media/platform/sprd/isp/Kconfig"
++source "drivers/media/platform/sprd/vsp/Kconfig"
+diff --git a/drivers/media/platform/sprd/Makefile b/drivers/media/platform/sprd/Makefile
+index 6167ab2..c50497d 100644
+--- a/drivers/media/platform/sprd/Makefile
++++ b/drivers/media/platform/sprd/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-y += camsys/
+ obj-y += isp/
++obj-y += vsp/
+diff --git a/drivers/media/platform/sprd/vsp/Kconfig b/drivers/media/platform/sprd/vsp/Kconfig
+new file mode 100644
+index 0000000..51a1c97
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/Kconfig
+@@ -0,0 +1,21 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config VIDEO_SPRD_VSP
++	tristate "Unisoc VSP video decoder"
++	depends on V4L_MEM2MEM_DRIVERS
++	depends on VIDEO_DEV
++	depends on ARCH_SPRD
++	depends on SPRD_IOMMU
++	select MEDIA_CONTROLLER
++	select MEDIA_CONTROLLER_REQUEST_API
++	select V4L2_H264
++	select V4L2_MEM2MEM_DEV
++	select VIDEOBUF2_DMA_CONTIG
++	help
++	  Driver for the video decoder in the Unisoc UMS512, also sold as
++	  Tiger T618. It decodes progressive H.264 up to High profile, with
++	  8 bits, 4:2:0, and up to 1920x1088, through the V4L2 stateless
++	  interface.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called sprd-vsp.
+diff --git a/drivers/media/platform/sprd/vsp/Makefile b/drivers/media/platform/sprd/vsp/Makefile
+new file mode 100644
+index 0000000..431c9f4
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0-only
++sprd-vsp-y := sprd-vsp-core.o sprd-vsp-h264.o sprd-vsp-h264-parse.o sprd-vsp-cabac.o
++
++obj-$(CONFIG_VIDEO_SPRD_VSP) += sprd-vsp.o
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-cabac.c b/drivers/media/platform/sprd/vsp/sprd-vsp-cabac.c
+new file mode 100644
+index 0000000..3a6ff14
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-cabac.c
+@@ -0,0 +1,532 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc VSP video decoder: start values of the H.264 CABAC contexts
++ *
++ * The table is a copy from rkvdec-cabac.c of the Rockchip decoder driver, which
++ * has it from the H.264 specification, tables 9-12 to 9-33:
++ *
++ * Copyright (C) 2023 Collabora, Ltd.
++ *	Sebastian Fricke <sebastian.fricke@collabora.com>
++ * Copyright (C) 2019 Collabora, Ltd.
++ *	Boris Brezillon <boris.brezillon@collabora.com>
++ */
++
++#include <linux/array_size.h>
++#include <linux/minmax.h>
++
++#include "sprd-vsp.h"
++
++/* Up to the last ctxIdx for the luma of 8x8 blocks */
++#define CABAC_CONTEXTS		460
++#define CABAC_INTRA		3
++
++#define CABAC_ENTRY(ctxidx, idc0_m, idc0_n, idc1_m, idc1_n,		\
++		    idc2_m, idc2_n, intra_m, intra_n)			\
++	[0][(ctxidx)] = {idc0_m, idc0_n},				\
++	[1][(ctxidx)] = {idc1_m, idc1_n},				\
++	[2][(ctxidx)] = {idc2_m, idc2_n},				\
++	[3][(ctxidx)] = {intra_m, intra_n}
++
++/* m and n for cabac_init_idc 0 to 2, then for I slices */
++static const s8 cabac_mn[4][CABAC_CONTEXTS][2] = {
++	CABAC_ENTRY(0, 20, -15, 20, -15, 20, -15, 20, -15),
++	CABAC_ENTRY(1, 2, 54, 2, 54, 2, 54, 2, 54),
++	CABAC_ENTRY(2, 3, 74, 3, 74, 3, 74, 3, 74),
++	CABAC_ENTRY(3, 20, -15, 20, -15, 20, -15, 20, -15),
++	CABAC_ENTRY(4, 2, 54, 2, 54, 2, 54, 2, 54),
++	CABAC_ENTRY(5, 3, 74, 3, 74, 3, 74, 3, 74),
++	CABAC_ENTRY(6, -28, 127, -28, 127, -28, 127, -28, 127),
++	CABAC_ENTRY(7, -23, 104, -23, 104, -23, 104, -23, 104),
++	CABAC_ENTRY(8, -6, 53, -6, 53, -6, 53, -6, 53),
++	CABAC_ENTRY(9, -1, 54, -1, 54, -1, 54, -1, 54),
++	CABAC_ENTRY(10, 7, 51, 7, 51, 7, 51, 7, 51),
++	CABAC_ENTRY(11, 23, 33, 22, 25, 29, 16, 0, 0),
++	CABAC_ENTRY(12, 23, 2, 34, 0, 25, 0, 0, 0),
++	CABAC_ENTRY(13, 21, 0, 16, 0, 14, 0, 0, 0),
++	CABAC_ENTRY(14, 1, 9, -2, 9, -10, 51, 0, 0),
++	CABAC_ENTRY(15, 0, 49, 4, 41, -3, 62, 0, 0),
++	CABAC_ENTRY(16, -37, 118, -29, 118, -27, 99, 0, 0),
++	CABAC_ENTRY(17, 5, 57, 2, 65, 26, 16, 0, 0),
++	CABAC_ENTRY(18, -13, 78, -6, 71, -4, 85, 0, 0),
++	CABAC_ENTRY(19, -11, 65, -13, 79, -24, 102, 0, 0),
++	CABAC_ENTRY(20, 1, 62, 5, 52, 5, 57, 0, 0),
++	CABAC_ENTRY(21, 12, 49, 9, 50, 6, 57, 0, 0),
++	CABAC_ENTRY(22, -4, 73, -3, 70, -17, 73, 0, 0),
++	CABAC_ENTRY(23, 17, 50, 10, 54, 14, 57, 0, 0),
++	CABAC_ENTRY(24, 18, 64, 26, 34, 20, 40, 0, 0),
++	CABAC_ENTRY(25, 9, 43, 19, 22, 20, 10, 0, 0),
++	CABAC_ENTRY(26, 29, 0, 40, 0, 29, 0, 0, 0),
++	CABAC_ENTRY(27, 26, 67, 57, 2, 54, 0, 0, 0),
++	CABAC_ENTRY(28, 16, 90, 41, 36, 37, 42, 0, 0),
++	CABAC_ENTRY(29, 9, 104, 26, 69, 12, 97, 0, 0),
++	CABAC_ENTRY(30, -46, 127, -45, 127, -32, 127, 0, 0),
++	CABAC_ENTRY(31, -20, 104, -15, 101, -22, 117, 0, 0),
++	CABAC_ENTRY(32, 1, 67, -4, 76, -2, 74, 0, 0),
++	CABAC_ENTRY(33, -13, 78, -6, 71, -4, 85, 0, 0),
++	CABAC_ENTRY(34, -11, 65, -13, 79, -24, 102, 0, 0),
++	CABAC_ENTRY(35, 1, 62, 5, 52, 5, 57, 0, 0),
++	CABAC_ENTRY(36, -6, 86, 6, 69, -6, 93, 0, 0),
++	CABAC_ENTRY(37, -17, 95, -13, 90, -14, 88, 0, 0),
++	CABAC_ENTRY(38, -6, 61, 0, 52, -6, 44, 0, 0),
++	CABAC_ENTRY(39, 9, 45, 8, 43, 4, 55, 0, 0),
++	CABAC_ENTRY(40, -3, 69, -2, 69, -11, 89, 0, 0),
++	CABAC_ENTRY(41, -6, 81, -5, 82, -15, 103, 0, 0),
++	CABAC_ENTRY(42, -11, 96, -10, 96, -21, 116, 0, 0),
++	CABAC_ENTRY(43, 6, 55, 2, 59, 19, 57, 0, 0),
++	CABAC_ENTRY(44, 7, 67, 2, 75, 20, 58, 0, 0),
++	CABAC_ENTRY(45, -5, 86, -3, 87, 4, 84, 0, 0),
++	CABAC_ENTRY(46, 2, 88, -3, 100, 6, 96, 0, 0),
++	CABAC_ENTRY(47, 0, 58, 1, 56, 1, 63, 0, 0),
++	CABAC_ENTRY(48, -3, 76, -3, 74, -5, 85, 0, 0),
++	CABAC_ENTRY(49, -10, 94, -6, 85, -13, 106, 0, 0),
++	CABAC_ENTRY(50, 5, 54, 0, 59, 5, 63, 0, 0),
++	CABAC_ENTRY(51, 4, 69, -3, 81, 6, 75, 0, 0),
++	CABAC_ENTRY(52, -3, 81, -7, 86, -3, 90, 0, 0),
++	CABAC_ENTRY(53, 0, 88, -5, 95, -1, 101, 0, 0),
++	CABAC_ENTRY(54, -7, 67, -1, 66, 3, 55, 0, 0),
++	CABAC_ENTRY(55, -5, 74, -1, 77, -4, 79, 0, 0),
++	CABAC_ENTRY(56, -4, 74, 1, 70, -2, 75, 0, 0),
++	CABAC_ENTRY(57, -5, 80, -2, 86, -12, 97, 0, 0),
++	CABAC_ENTRY(58, -7, 72, -5, 72, -7, 50, 0, 0),
++	CABAC_ENTRY(59, 1, 58, 0, 61, 1, 60, 0, 0),
++	CABAC_ENTRY(60, 0, 41, 0, 41, 0, 41, 0, 41),
++	CABAC_ENTRY(61, 0, 63, 0, 63, 0, 63, 0, 63),
++	CABAC_ENTRY(62, 0, 63, 0, 63, 0, 63, 0, 63),
++	CABAC_ENTRY(63, 0, 63, 0, 63, 0, 63, 0, 63),
++	CABAC_ENTRY(64, -9, 83, -9, 83, -9, 83, -9, 83),
++	CABAC_ENTRY(65, 4, 86, 4, 86, 4, 86, 4, 86),
++	CABAC_ENTRY(66, 0, 97, 0, 97, 0, 97, 0, 97),
++	CABAC_ENTRY(67, -7, 72, -7, 72, -7, 72, -7, 72),
++	CABAC_ENTRY(68, 13, 41, 13, 41, 13, 41, 13, 41),
++	CABAC_ENTRY(69, 3, 62, 3, 62, 3, 62, 3, 62),
++	CABAC_ENTRY(70, 0, 45, 13, 15, 7, 34, 0, 11),
++	CABAC_ENTRY(71, -4, 78, 7, 51, -9, 88, 1, 55),
++	CABAC_ENTRY(72, -3, 96, 2, 80, -20, 127, 0, 69),
++	CABAC_ENTRY(73, -27, 126, -39, 127, -36, 127, -17, 127),
++	CABAC_ENTRY(74, -28, 98, -18, 91, -17, 91, -13, 102),
++	CABAC_ENTRY(75, -25, 101, -17, 96, -14, 95, 0, 82),
++	CABAC_ENTRY(76, -23, 67, -26, 81, -25, 84, -7, 74),
++	CABAC_ENTRY(77, -28, 82, -35, 98, -25, 86, -21, 107),
++	CABAC_ENTRY(78, -20, 94, -24, 102, -12, 89, -27, 127),
++	CABAC_ENTRY(79, -16, 83, -23, 97, -17, 91, -31, 127),
++	CABAC_ENTRY(80, -22, 110, -27, 119, -31, 127, -24, 127),
++	CABAC_ENTRY(81, -21, 91, -24, 99, -14, 76, -18, 95),
++	CABAC_ENTRY(82, -18, 102, -21, 110, -18, 103, -27, 127),
++	CABAC_ENTRY(83, -13, 93, -18, 102, -13, 90, -21, 114),
++	CABAC_ENTRY(84, -29, 127, -36, 127, -37, 127, -30, 127),
++	CABAC_ENTRY(85, -7, 92, 0, 80, 11, 80, -17, 123),
++	CABAC_ENTRY(86, -5, 89, -5, 89, 5, 76, -12, 115),
++	CABAC_ENTRY(87, -7, 96, -7, 94, 2, 84, -16, 122),
++	CABAC_ENTRY(88, -13, 108, -4, 92, 5, 78, -11, 115),
++	CABAC_ENTRY(89, -3, 46, 0, 39, -6, 55, -12, 63),
++	CABAC_ENTRY(90, -1, 65, 0, 65, 4, 61, -2, 68),
++	CABAC_ENTRY(91, -1, 57, -15, 84, -14, 83, -15, 84),
++	CABAC_ENTRY(92, -9, 93, -35, 127, -37, 127, -13, 104),
++	CABAC_ENTRY(93, -3, 74, -2, 73, -5, 79, -3, 70),
++	CABAC_ENTRY(94, -9, 92, -12, 104, -11, 104, -8, 93),
++	CABAC_ENTRY(95, -8, 87, -9, 91, -11, 91, -10, 90),
++	CABAC_ENTRY(96, -23, 126, -31, 127, -30, 127, -30, 127),
++	CABAC_ENTRY(97, 5, 54, 3, 55, 0, 65, -1, 74),
++	CABAC_ENTRY(98, 6, 60, 7, 56, -2, 79, -6, 97),
++	CABAC_ENTRY(99, 6, 59, 7, 55, 0, 72, -7, 91),
++	CABAC_ENTRY(100, 6, 69, 8, 61, -4, 92, -20, 127),
++	CABAC_ENTRY(101, -1, 48, -3, 53, -6, 56, -4, 56),
++	CABAC_ENTRY(102, 0, 68, 0, 68, 3, 68, -5, 82),
++	CABAC_ENTRY(103, -4, 69, -7, 74, -8, 71, -7, 76),
++	CABAC_ENTRY(104, -8, 88, -9, 88, -13, 98, -22, 125),
++	CABAC_ENTRY(105, -2, 85, -13, 103, -4, 86, -7, 93),
++	CABAC_ENTRY(106, -6, 78, -13, 91, -12, 88, -11, 87),
++	CABAC_ENTRY(107, -1, 75, -9, 89, -5, 82, -3, 77),
++	CABAC_ENTRY(108, -7, 77, -14, 92, -3, 72, -5, 71),
++	CABAC_ENTRY(109, 2, 54, -8, 76, -4, 67, -4, 63),
++	CABAC_ENTRY(110, 5, 50, -12, 87, -8, 72, -4, 68),
++	CABAC_ENTRY(111, -3, 68, -23, 110, -16, 89, -12, 84),
++	CABAC_ENTRY(112, 1, 50, -24, 105, -9, 69, -7, 62),
++	CABAC_ENTRY(113, 6, 42, -10, 78, -1, 59, -7, 65),
++	CABAC_ENTRY(114, -4, 81, -20, 112, 5, 66, 8, 61),
++	CABAC_ENTRY(115, 1, 63, -17, 99, 4, 57, 5, 56),
++	CABAC_ENTRY(116, -4, 70, -78, 127, -4, 71, -2, 66),
++	CABAC_ENTRY(117, 0, 67, -70, 127, -2, 71, 1, 64),
++	CABAC_ENTRY(118, 2, 57, -50, 127, 2, 58, 0, 61),
++	CABAC_ENTRY(119, -2, 76, -46, 127, -1, 74, -2, 78),
++	CABAC_ENTRY(120, 11, 35, -4, 66, -4, 44, 1, 50),
++	CABAC_ENTRY(121, 4, 64, -5, 78, -1, 69, 7, 52),
++	CABAC_ENTRY(122, 1, 61, -4, 71, 0, 62, 10, 35),
++	CABAC_ENTRY(123, 11, 35, -8, 72, -7, 51, 0, 44),
++	CABAC_ENTRY(124, 18, 25, 2, 59, -4, 47, 11, 38),
++	CABAC_ENTRY(125, 12, 24, -1, 55, -6, 42, 1, 45),
++	CABAC_ENTRY(126, 13, 29, -7, 70, -3, 41, 0, 46),
++	CABAC_ENTRY(127, 13, 36, -6, 75, -6, 53, 5, 44),
++	CABAC_ENTRY(128, -10, 93, -8, 89, 8, 76, 31, 17),
++	CABAC_ENTRY(129, -7, 73, -34, 119, -9, 78, 1, 51),
++	CABAC_ENTRY(130, -2, 73, -3, 75, -11, 83, 7, 50),
++	CABAC_ENTRY(131, 13, 46, 32, 20, 9, 52, 28, 19),
++	CABAC_ENTRY(132, 9, 49, 30, 22, 0, 67, 16, 33),
++	CABAC_ENTRY(133, -7, 100, -44, 127, -5, 90, 14, 62),
++	CABAC_ENTRY(134, 9, 53, 0, 54, 1, 67, -13, 108),
++	CABAC_ENTRY(135, 2, 53, -5, 61, -15, 72, -15, 100),
++	CABAC_ENTRY(136, 5, 53, 0, 58, -5, 75, -13, 101),
++	CABAC_ENTRY(137, -2, 61, -1, 60, -8, 80, -13, 91),
++	CABAC_ENTRY(138, 0, 56, -3, 61, -21, 83, -12, 94),
++	CABAC_ENTRY(139, 0, 56, -8, 67, -21, 64, -10, 88),
++	CABAC_ENTRY(140, -13, 63, -25, 84, -13, 31, -16, 84),
++	CABAC_ENTRY(141, -5, 60, -14, 74, -25, 64, -10, 86),
++	CABAC_ENTRY(142, -1, 62, -5, 65, -29, 94, -7, 83),
++	CABAC_ENTRY(143, 4, 57, 5, 52, 9, 75, -13, 87),
++	CABAC_ENTRY(144, -6, 69, 2, 57, 17, 63, -19, 94),
++	CABAC_ENTRY(145, 4, 57, 0, 61, -8, 74, 1, 70),
++	CABAC_ENTRY(146, 14, 39, -9, 69, -5, 35, 0, 72),
++	CABAC_ENTRY(147, 4, 51, -11, 70, -2, 27, -5, 74),
++	CABAC_ENTRY(148, 13, 68, 18, 55, 13, 91, 18, 59),
++	CABAC_ENTRY(149, 3, 64, -4, 71, 3, 65, -8, 102),
++	CABAC_ENTRY(150, 1, 61, 0, 58, -7, 69, -15, 100),
++	CABAC_ENTRY(151, 9, 63, 7, 61, 8, 77, 0, 95),
++	CABAC_ENTRY(152, 7, 50, 9, 41, -10, 66, -4, 75),
++	CABAC_ENTRY(153, 16, 39, 18, 25, 3, 62, 2, 72),
++	CABAC_ENTRY(154, 5, 44, 9, 32, -3, 68, -11, 75),
++	CABAC_ENTRY(155, 4, 52, 5, 43, -20, 81, -3, 71),
++	CABAC_ENTRY(156, 11, 48, 9, 47, 0, 30, 15, 46),
++	CABAC_ENTRY(157, -5, 60, 0, 44, 1, 7, -13, 69),
++	CABAC_ENTRY(158, -1, 59, 0, 51, -3, 23, 0, 62),
++	CABAC_ENTRY(159, 0, 59, 2, 46, -21, 74, 0, 65),
++	CABAC_ENTRY(160, 22, 33, 19, 38, 16, 66, 21, 37),
++	CABAC_ENTRY(161, 5, 44, -4, 66, -23, 124, -15, 72),
++	CABAC_ENTRY(162, 14, 43, 15, 38, 17, 37, 9, 57),
++	CABAC_ENTRY(163, -1, 78, 12, 42, 44, -18, 16, 54),
++	CABAC_ENTRY(164, 0, 60, 9, 34, 50, -34, 0, 62),
++	CABAC_ENTRY(165, 9, 69, 0, 89, -22, 127, 12, 72),
++	CABAC_ENTRY(166, 11, 28, 4, 45, 4, 39, 24, 0),
++	CABAC_ENTRY(167, 2, 40, 10, 28, 0, 42, 15, 9),
++	CABAC_ENTRY(168, 3, 44, 10, 31, 7, 34, 8, 25),
++	CABAC_ENTRY(169, 0, 49, 33, -11, 11, 29, 13, 18),
++	CABAC_ENTRY(170, 0, 46, 52, -43, 8, 31, 15, 9),
++	CABAC_ENTRY(171, 2, 44, 18, 15, 6, 37, 13, 19),
++	CABAC_ENTRY(172, 2, 51, 28, 0, 7, 42, 10, 37),
++	CABAC_ENTRY(173, 0, 47, 35, -22, 3, 40, 12, 18),
++	CABAC_ENTRY(174, 4, 39, 38, -25, 8, 33, 6, 29),
++	CABAC_ENTRY(175, 2, 62, 34, 0, 13, 43, 20, 33),
++	CABAC_ENTRY(176, 6, 46, 39, -18, 13, 36, 15, 30),
++	CABAC_ENTRY(177, 0, 54, 32, -12, 4, 47, 4, 45),
++	CABAC_ENTRY(178, 3, 54, 102, -94, 3, 55, 1, 58),
++	CABAC_ENTRY(179, 2, 58, 0, 0, 2, 58, 0, 62),
++	CABAC_ENTRY(180, 4, 63, 56, -15, 6, 60, 7, 61),
++	CABAC_ENTRY(181, 6, 51, 33, -4, 8, 44, 12, 38),
++	CABAC_ENTRY(182, 6, 57, 29, 10, 11, 44, 11, 45),
++	CABAC_ENTRY(183, 7, 53, 37, -5, 14, 42, 15, 39),
++	CABAC_ENTRY(184, 6, 52, 51, -29, 7, 48, 11, 42),
++	CABAC_ENTRY(185, 6, 55, 39, -9, 4, 56, 13, 44),
++	CABAC_ENTRY(186, 11, 45, 52, -34, 4, 52, 16, 45),
++	CABAC_ENTRY(187, 14, 36, 69, -58, 13, 37, 12, 41),
++	CABAC_ENTRY(188, 8, 53, 67, -63, 9, 49, 10, 49),
++	CABAC_ENTRY(189, -1, 82, 44, -5, 19, 58, 30, 34),
++	CABAC_ENTRY(190, 7, 55, 32, 7, 10, 48, 18, 42),
++	CABAC_ENTRY(191, -3, 78, 55, -29, 12, 45, 10, 55),
++	CABAC_ENTRY(192, 15, 46, 32, 1, 0, 69, 17, 51),
++	CABAC_ENTRY(193, 22, 31, 0, 0, 20, 33, 17, 46),
++	CABAC_ENTRY(194, -1, 84, 27, 36, 8, 63, 0, 89),
++	CABAC_ENTRY(195, 25, 7, 33, -25, 35, -18, 26, -19),
++	CABAC_ENTRY(196, 30, -7, 34, -30, 33, -25, 22, -17),
++	CABAC_ENTRY(197, 28, 3, 36, -28, 28, -3, 26, -17),
++	CABAC_ENTRY(198, 28, 4, 38, -28, 24, 10, 30, -25),
++	CABAC_ENTRY(199, 32, 0, 38, -27, 27, 0, 28, -20),
++	CABAC_ENTRY(200, 34, -1, 34, -18, 34, -14, 33, -23),
++	CABAC_ENTRY(201, 30, 6, 35, -16, 52, -44, 37, -27),
++	CABAC_ENTRY(202, 30, 6, 34, -14, 39, -24, 33, -23),
++	CABAC_ENTRY(203, 32, 9, 32, -8, 19, 17, 40, -28),
++	CABAC_ENTRY(204, 31, 19, 37, -6, 31, 25, 38, -17),
++	CABAC_ENTRY(205, 26, 27, 35, 0, 36, 29, 33, -11),
++	CABAC_ENTRY(206, 26, 30, 30, 10, 24, 33, 40, -15),
++	CABAC_ENTRY(207, 37, 20, 28, 18, 34, 15, 41, -6),
++	CABAC_ENTRY(208, 28, 34, 26, 25, 30, 20, 38, 1),
++	CABAC_ENTRY(209, 17, 70, 29, 41, 22, 73, 41, 17),
++	CABAC_ENTRY(210, 1, 67, 0, 75, 20, 34, 30, -6),
++	CABAC_ENTRY(211, 5, 59, 2, 72, 19, 31, 27, 3),
++	CABAC_ENTRY(212, 9, 67, 8, 77, 27, 44, 26, 22),
++	CABAC_ENTRY(213, 16, 30, 14, 35, 19, 16, 37, -16),
++	CABAC_ENTRY(214, 18, 32, 18, 31, 15, 36, 35, -4),
++	CABAC_ENTRY(215, 18, 35, 17, 35, 15, 36, 38, -8),
++	CABAC_ENTRY(216, 22, 29, 21, 30, 21, 28, 38, -3),
++	CABAC_ENTRY(217, 24, 31, 17, 45, 25, 21, 37, 3),
++	CABAC_ENTRY(218, 23, 38, 20, 42, 30, 20, 38, 5),
++	CABAC_ENTRY(219, 18, 43, 18, 45, 31, 12, 42, 0),
++	CABAC_ENTRY(220, 20, 41, 27, 26, 27, 16, 35, 16),
++	CABAC_ENTRY(221, 11, 63, 16, 54, 24, 42, 39, 22),
++	CABAC_ENTRY(222, 9, 59, 7, 66, 0, 93, 14, 48),
++	CABAC_ENTRY(223, 9, 64, 16, 56, 14, 56, 27, 37),
++	CABAC_ENTRY(224, -1, 94, 11, 73, 15, 57, 21, 60),
++	CABAC_ENTRY(225, -2, 89, 10, 67, 26, 38, 12, 68),
++	CABAC_ENTRY(226, -9, 108, -10, 116, -24, 127, 2, 97),
++	CABAC_ENTRY(227, -6, 76, -23, 112, -24, 115, -3, 71),
++	CABAC_ENTRY(228, -2, 44, -15, 71, -22, 82, -6, 42),
++	CABAC_ENTRY(229, 0, 45, -7, 61, -9, 62, -5, 50),
++	CABAC_ENTRY(230, 0, 52, 0, 53, 0, 53, -3, 54),
++	CABAC_ENTRY(231, -3, 64, -5, 66, 0, 59, -2, 62),
++	CABAC_ENTRY(232, -2, 59, -11, 77, -14, 85, 0, 58),
++	CABAC_ENTRY(233, -4, 70, -9, 80, -13, 89, 1, 63),
++	CABAC_ENTRY(234, -4, 75, -9, 84, -13, 94, -2, 72),
++	CABAC_ENTRY(235, -8, 82, -10, 87, -11, 92, -1, 74),
++	CABAC_ENTRY(236, -17, 102, -34, 127, -29, 127, -9, 91),
++	CABAC_ENTRY(237, -9, 77, -21, 101, -21, 100, -5, 67),
++	CABAC_ENTRY(238, 3, 24, -3, 39, -14, 57, -5, 27),
++	CABAC_ENTRY(239, 0, 42, -5, 53, -12, 67, -3, 39),
++	CABAC_ENTRY(240, 0, 48, -7, 61, -11, 71, -2, 44),
++	CABAC_ENTRY(241, 0, 55, -11, 75, -10, 77, 0, 46),
++	CABAC_ENTRY(242, -6, 59, -15, 77, -21, 85, -16, 64),
++	CABAC_ENTRY(243, -7, 71, -17, 91, -16, 88, -8, 68),
++	CABAC_ENTRY(244, -12, 83, -25, 107, -23, 104, -10, 78),
++	CABAC_ENTRY(245, -11, 87, -25, 111, -15, 98, -6, 77),
++	CABAC_ENTRY(246, -30, 119, -28, 122, -37, 127, -10, 86),
++	CABAC_ENTRY(247, 1, 58, -11, 76, -10, 82, -12, 92),
++	CABAC_ENTRY(248, -3, 29, -10, 44, -8, 48, -15, 55),
++	CABAC_ENTRY(249, -1, 36, -10, 52, -8, 61, -10, 60),
++	CABAC_ENTRY(250, 1, 38, -10, 57, -8, 66, -6, 62),
++	CABAC_ENTRY(251, 2, 43, -9, 58, -7, 70, -4, 65),
++	CABAC_ENTRY(252, -6, 55, -16, 72, -14, 75, -12, 73),
++	CABAC_ENTRY(253, 0, 58, -7, 69, -10, 79, -8, 76),
++	CABAC_ENTRY(254, 0, 64, -4, 69, -9, 83, -7, 80),
++	CABAC_ENTRY(255, -3, 74, -5, 74, -12, 92, -9, 88),
++	CABAC_ENTRY(256, -10, 90, -9, 86, -18, 108, -17, 110),
++	CABAC_ENTRY(257, 0, 70, 2, 66, -4, 79, -11, 97),
++	CABAC_ENTRY(258, -4, 29, -9, 34, -22, 69, -20, 84),
++	CABAC_ENTRY(259, 5, 31, 1, 32, -16, 75, -11, 79),
++	CABAC_ENTRY(260, 7, 42, 11, 31, -2, 58, -6, 73),
++	CABAC_ENTRY(261, 1, 59, 5, 52, 1, 58, -4, 74),
++	CABAC_ENTRY(262, -2, 58, -2, 55, -13, 78, -13, 86),
++	CABAC_ENTRY(263, -3, 72, -2, 67, -9, 83, -13, 96),
++	CABAC_ENTRY(264, -3, 81, 0, 73, -4, 81, -11, 97),
++	CABAC_ENTRY(265, -11, 97, -8, 89, -13, 99, -19, 117),
++	CABAC_ENTRY(266, 0, 58, 3, 52, -13, 81, -8, 78),
++	CABAC_ENTRY(267, 8, 5, 7, 4, -6, 38, -5, 33),
++	CABAC_ENTRY(268, 10, 14, 10, 8, -13, 62, -4, 48),
++	CABAC_ENTRY(269, 14, 18, 17, 8, -6, 58, -2, 53),
++	CABAC_ENTRY(270, 13, 27, 16, 19, -2, 59, -3, 62),
++	CABAC_ENTRY(271, 2, 40, 3, 37, -16, 73, -13, 71),
++	CABAC_ENTRY(272, 0, 58, -1, 61, -10, 76, -10, 79),
++	CABAC_ENTRY(273, -3, 70, -5, 73, -13, 86, -12, 86),
++	CABAC_ENTRY(274, -6, 79, -1, 70, -9, 83, -13, 90),
++	CABAC_ENTRY(275, -8, 85, -4, 78, -10, 87, -14, 97),
++	CABAC_ENTRY(277, -13, 106, -21, 126, -22, 127, -6, 93),
++	CABAC_ENTRY(278, -16, 106, -23, 124, -25, 127, -6, 84),
++	CABAC_ENTRY(279, -10, 87, -20, 110, -25, 120, -8, 79),
++	CABAC_ENTRY(280, -21, 114, -26, 126, -27, 127, 0, 66),
++	CABAC_ENTRY(281, -18, 110, -25, 124, -19, 114, -1, 71),
++	CABAC_ENTRY(282, -14, 98, -17, 105, -23, 117, 0, 62),
++	CABAC_ENTRY(283, -22, 110, -27, 121, -25, 118, -2, 60),
++	CABAC_ENTRY(284, -21, 106, -27, 117, -26, 117, -2, 59),
++	CABAC_ENTRY(285, -18, 103, -17, 102, -24, 113, -5, 75),
++	CABAC_ENTRY(286, -21, 107, -26, 117, -28, 118, -3, 62),
++	CABAC_ENTRY(287, -23, 108, -27, 116, -31, 120, -4, 58),
++	CABAC_ENTRY(288, -26, 112, -33, 122, -37, 124, -9, 66),
++	CABAC_ENTRY(289, -10, 96, -10, 95, -10, 94, -1, 79),
++	CABAC_ENTRY(290, -12, 95, -14, 100, -15, 102, 0, 71),
++	CABAC_ENTRY(291, -5, 91, -8, 95, -10, 99, 3, 68),
++	CABAC_ENTRY(292, -9, 93, -17, 111, -13, 106, 10, 44),
++	CABAC_ENTRY(293, -22, 94, -28, 114, -50, 127, -7, 62),
++	CABAC_ENTRY(294, -5, 86, -6, 89, -5, 92, 15, 36),
++	CABAC_ENTRY(295, 9, 67, -2, 80, 17, 57, 14, 40),
++	CABAC_ENTRY(296, -4, 80, -4, 82, -5, 86, 16, 27),
++	CABAC_ENTRY(297, -10, 85, -9, 85, -13, 94, 12, 29),
++	CABAC_ENTRY(298, -1, 70, -8, 81, -12, 91, 1, 44),
++	CABAC_ENTRY(299, 7, 60, -1, 72, -2, 77, 20, 36),
++	CABAC_ENTRY(300, 9, 58, 5, 64, 0, 71, 18, 32),
++	CABAC_ENTRY(301, 5, 61, 1, 67, -1, 73, 5, 42),
++	CABAC_ENTRY(302, 12, 50, 9, 56, 4, 64, 1, 48),
++	CABAC_ENTRY(303, 15, 50, 0, 69, -7, 81, 10, 62),
++	CABAC_ENTRY(304, 18, 49, 1, 69, 5, 64, 17, 46),
++	CABAC_ENTRY(305, 17, 54, 7, 69, 15, 57, 9, 64),
++	CABAC_ENTRY(306, 10, 41, -7, 69, 1, 67, -12, 104),
++	CABAC_ENTRY(307, 7, 46, -6, 67, 0, 68, -11, 97),
++	CABAC_ENTRY(308, -1, 51, -16, 77, -10, 67, -16, 96),
++	CABAC_ENTRY(309, 7, 49, -2, 64, 1, 68, -7, 88),
++	CABAC_ENTRY(310, 8, 52, 2, 61, 0, 77, -8, 85),
++	CABAC_ENTRY(311, 9, 41, -6, 67, 2, 64, -7, 85),
++	CABAC_ENTRY(312, 6, 47, -3, 64, 0, 68, -9, 85),
++	CABAC_ENTRY(313, 2, 55, 2, 57, -5, 78, -13, 88),
++	CABAC_ENTRY(314, 13, 41, -3, 65, 7, 55, 4, 66),
++	CABAC_ENTRY(315, 10, 44, -3, 66, 5, 59, -3, 77),
++	CABAC_ENTRY(316, 6, 50, 0, 62, 2, 65, -3, 76),
++	CABAC_ENTRY(317, 5, 53, 9, 51, 14, 54, -6, 76),
++	CABAC_ENTRY(318, 13, 49, -1, 66, 15, 44, 10, 58),
++	CABAC_ENTRY(319, 4, 63, -2, 71, 5, 60, -1, 76),
++	CABAC_ENTRY(320, 6, 64, -2, 75, 2, 70, -1, 83),
++	CABAC_ENTRY(321, -2, 69, -1, 70, -2, 76, -7, 99),
++	CABAC_ENTRY(322, -2, 59, -9, 72, -18, 86, -14, 95),
++	CABAC_ENTRY(323, 6, 70, 14, 60, 12, 70, 2, 95),
++	CABAC_ENTRY(324, 10, 44, 16, 37, 5, 64, 0, 76),
++	CABAC_ENTRY(325, 9, 31, 0, 47, -12, 70, -5, 74),
++	CABAC_ENTRY(326, 12, 43, 18, 35, 11, 55, 0, 70),
++	CABAC_ENTRY(327, 3, 53, 11, 37, 5, 56, -11, 75),
++	CABAC_ENTRY(328, 14, 34, 12, 41, 0, 69, 1, 68),
++	CABAC_ENTRY(329, 10, 38, 10, 41, 2, 65, 0, 65),
++	CABAC_ENTRY(330, -3, 52, 2, 48, -6, 74, -14, 73),
++	CABAC_ENTRY(331, 13, 40, 12, 41, 5, 54, 3, 62),
++	CABAC_ENTRY(332, 17, 32, 13, 41, 7, 54, 4, 62),
++	CABAC_ENTRY(333, 7, 44, 0, 59, -6, 76, -1, 68),
++	CABAC_ENTRY(334, 7, 38, 3, 50, -11, 82, -13, 75),
++	CABAC_ENTRY(335, 13, 50, 19, 40, -2, 77, 11, 55),
++	CABAC_ENTRY(336, 10, 57, 3, 66, -2, 77, 5, 64),
++	CABAC_ENTRY(337, 26, 43, 18, 50, 25, 42, 12, 70),
++	CABAC_ENTRY(338, 14, 11, 19, -6, 17, -13, 15, 6),
++	CABAC_ENTRY(339, 11, 14, 18, -6, 16, -9, 6, 19),
++	CABAC_ENTRY(340, 9, 11, 14, 0, 17, -12, 7, 16),
++	CABAC_ENTRY(341, 18, 11, 26, -12, 27, -21, 12, 14),
++	CABAC_ENTRY(342, 21, 9, 31, -16, 37, -30, 18, 13),
++	CABAC_ENTRY(343, 23, -2, 33, -25, 41, -40, 13, 11),
++	CABAC_ENTRY(344, 32, -15, 33, -22, 42, -41, 13, 15),
++	CABAC_ENTRY(345, 32, -15, 37, -28, 48, -47, 15, 16),
++	CABAC_ENTRY(346, 34, -21, 39, -30, 39, -32, 12, 23),
++	CABAC_ENTRY(347, 39, -23, 42, -30, 46, -40, 13, 23),
++	CABAC_ENTRY(348, 42, -33, 47, -42, 52, -51, 15, 20),
++	CABAC_ENTRY(349, 41, -31, 45, -36, 46, -41, 14, 26),
++	CABAC_ENTRY(350, 46, -28, 49, -34, 52, -39, 14, 44),
++	CABAC_ENTRY(351, 38, -12, 41, -17, 43, -19, 17, 40),
++	CABAC_ENTRY(352, 21, 29, 32, 9, 32, 11, 17, 47),
++	CABAC_ENTRY(353, 45, -24, 69, -71, 61, -55, 24, 17),
++	CABAC_ENTRY(354, 53, -45, 63, -63, 56, -46, 21, 21),
++	CABAC_ENTRY(355, 48, -26, 66, -64, 62, -50, 25, 22),
++	CABAC_ENTRY(356, 65, -43, 77, -74, 81, -67, 31, 27),
++	CABAC_ENTRY(357, 43, -19, 54, -39, 45, -20, 22, 29),
++	CABAC_ENTRY(358, 39, -10, 52, -35, 35, -2, 19, 35),
++	CABAC_ENTRY(359, 30, 9, 41, -10, 28, 15, 14, 50),
++	CABAC_ENTRY(360, 18, 26, 36, 0, 34, 1, 10, 57),
++	CABAC_ENTRY(361, 20, 27, 40, -1, 39, 1, 7, 63),
++	CABAC_ENTRY(362, 0, 57, 30, 14, 30, 17, -2, 77),
++	CABAC_ENTRY(363, -14, 82, 28, 26, 20, 38, -4, 82),
++	CABAC_ENTRY(364, -5, 75, 23, 37, 18, 45, -3, 94),
++	CABAC_ENTRY(365, -19, 97, 12, 55, 15, 54, 9, 69),
++	CABAC_ENTRY(366, -35, 125, 11, 65, 0, 79, -12, 109),
++	CABAC_ENTRY(367, 27, 0, 37, -33, 36, -16, 36, -35),
++	CABAC_ENTRY(368, 28, 0, 39, -36, 37, -14, 36, -34),
++	CABAC_ENTRY(369, 31, -4, 40, -37, 37, -17, 32, -26),
++	CABAC_ENTRY(370, 27, 6, 38, -30, 32, 1, 37, -30),
++	CABAC_ENTRY(371, 34, 8, 46, -33, 34, 15, 44, -32),
++	CABAC_ENTRY(372, 30, 10, 42, -30, 29, 15, 34, -18),
++	CABAC_ENTRY(373, 24, 22, 40, -24, 24, 25, 34, -15),
++	CABAC_ENTRY(374, 33, 19, 49, -29, 34, 22, 40, -15),
++	CABAC_ENTRY(375, 22, 32, 38, -12, 31, 16, 33, -7),
++	CABAC_ENTRY(376, 26, 31, 40, -10, 35, 18, 35, -5),
++	CABAC_ENTRY(377, 21, 41, 38, -3, 31, 28, 33, 0),
++	CABAC_ENTRY(378, 26, 44, 46, -5, 33, 41, 38, 2),
++	CABAC_ENTRY(379, 23, 47, 31, 20, 36, 28, 33, 13),
++	CABAC_ENTRY(380, 16, 65, 29, 30, 27, 47, 23, 35),
++	CABAC_ENTRY(381, 14, 71, 25, 44, 21, 62, 13, 58),
++	CABAC_ENTRY(382, 8, 60, 12, 48, 18, 31, 29, -3),
++	CABAC_ENTRY(383, 6, 63, 11, 49, 19, 26, 26, 0),
++	CABAC_ENTRY(384, 17, 65, 26, 45, 36, 24, 22, 30),
++	CABAC_ENTRY(385, 21, 24, 22, 22, 24, 23, 31, -7),
++	CABAC_ENTRY(386, 23, 20, 23, 22, 27, 16, 35, -15),
++	CABAC_ENTRY(387, 26, 23, 27, 21, 24, 30, 34, -3),
++	CABAC_ENTRY(388, 27, 32, 33, 20, 31, 29, 34, 3),
++	CABAC_ENTRY(389, 28, 23, 26, 28, 22, 41, 36, -1),
++	CABAC_ENTRY(390, 28, 24, 30, 24, 22, 42, 34, 5),
++	CABAC_ENTRY(391, 23, 40, 27, 34, 16, 60, 32, 11),
++	CABAC_ENTRY(392, 24, 32, 18, 42, 15, 52, 35, 5),
++	CABAC_ENTRY(393, 28, 29, 25, 39, 14, 60, 34, 12),
++	CABAC_ENTRY(394, 23, 42, 18, 50, 3, 78, 39, 11),
++	CABAC_ENTRY(395, 19, 57, 12, 70, -16, 123, 30, 29),
++	CABAC_ENTRY(396, 22, 53, 21, 54, 21, 53, 34, 26),
++	CABAC_ENTRY(397, 22, 61, 14, 71, 22, 56, 29, 39),
++	CABAC_ENTRY(398, 11, 86, 11, 83, 25, 61, 19, 66),
++	CABAC_ENTRY(399, 12, 40, 25, 32, 21, 33, 31, 21),
++	CABAC_ENTRY(400, 11, 51, 21, 49, 19, 50, 31, 31),
++	CABAC_ENTRY(401, 14, 59, 21, 54, 17, 61, 25, 50),
++	CABAC_ENTRY(402, -4, 79, -5, 85, -3, 78, -17, 120),
++	CABAC_ENTRY(403, -7, 71, -6, 81, -8, 74, -20, 112),
++	CABAC_ENTRY(404, -5, 69, -10, 77, -9, 72, -18, 114),
++	CABAC_ENTRY(405, -9, 70, -7, 81, -10, 72, -11, 85),
++	CABAC_ENTRY(406, -8, 66, -17, 80, -18, 75, -15, 92),
++	CABAC_ENTRY(407, -10, 68, -18, 73, -12, 71, -14, 89),
++	CABAC_ENTRY(408, -19, 73, -4, 74, -11, 63, -26, 71),
++	CABAC_ENTRY(409, -12, 69, -10, 83, -5, 70, -15, 81),
++	CABAC_ENTRY(410, -16, 70, -9, 71, -17, 75, -14, 80),
++	CABAC_ENTRY(411, -15, 67, -9, 67, -14, 72, 0, 68),
++	CABAC_ENTRY(412, -20, 62, -1, 61, -16, 67, -14, 70),
++	CABAC_ENTRY(413, -19, 70, -8, 66, -8, 53, -24, 56),
++	CABAC_ENTRY(414, -16, 66, -14, 66, -14, 59, -23, 68),
++	CABAC_ENTRY(415, -22, 65, 0, 59, -9, 52, -24, 50),
++	CABAC_ENTRY(416, -20, 63, 2, 59, -11, 68, -11, 74),
++	CABAC_ENTRY(417, 9, -2, 17, -10, 9, -2, 23, -13),
++	CABAC_ENTRY(418, 26, -9, 32, -13, 30, -10, 26, -13),
++	CABAC_ENTRY(419, 33, -9, 42, -9, 31, -4, 40, -15),
++	CABAC_ENTRY(420, 39, -7, 49, -5, 33, -1, 49, -14),
++	CABAC_ENTRY(421, 41, -2, 53, 0, 33, 7, 44, 3),
++	CABAC_ENTRY(422, 45, 3, 64, 3, 31, 12, 45, 6),
++	CABAC_ENTRY(423, 49, 9, 68, 10, 37, 23, 44, 34),
++	CABAC_ENTRY(424, 45, 27, 66, 27, 31, 38, 33, 54),
++	CABAC_ENTRY(425, 36, 59, 47, 57, 20, 64, 19, 82),
++	CABAC_ENTRY(426, -6, 66, -5, 71, -9, 71, -3, 75),
++	CABAC_ENTRY(427, -7, 35, 0, 24, -7, 37, -1, 23),
++	CABAC_ENTRY(428, -7, 42, -1, 36, -8, 44, 1, 34),
++	CABAC_ENTRY(429, -8, 45, -2, 42, -11, 49, 1, 43),
++	CABAC_ENTRY(430, -5, 48, -2, 52, -10, 56, 0, 54),
++	CABAC_ENTRY(431, -12, 56, -9, 57, -12, 59, -2, 55),
++	CABAC_ENTRY(432, -6, 60, -6, 63, -8, 63, 0, 61),
++	CABAC_ENTRY(433, -5, 62, -4, 65, -9, 67, 1, 64),
++	CABAC_ENTRY(434, -8, 66, -4, 67, -6, 68, 0, 68),
++	CABAC_ENTRY(435, -8, 76, -7, 82, -10, 79, -9, 92),
++	CABAC_ENTRY(436, -5, 85, -3, 81, -3, 78, -14, 106),
++	CABAC_ENTRY(437, -6, 81, -3, 76, -8, 74, -13, 97),
++	CABAC_ENTRY(438, -10, 77, -7, 72, -9, 72, -15, 90),
++	CABAC_ENTRY(439, -7, 81, -6, 78, -10, 72, -12, 90),
++	CABAC_ENTRY(440, -17, 80, -12, 72, -18, 75, -18, 88),
++	CABAC_ENTRY(441, -18, 73, -14, 68, -12, 71, -10, 73),
++	CABAC_ENTRY(442, -4, 74, -3, 70, -11, 63, -9, 79),
++	CABAC_ENTRY(443, -10, 83, -6, 76, -5, 70, -14, 86),
++	CABAC_ENTRY(444, -9, 71, -5, 66, -17, 75, -10, 73),
++	CABAC_ENTRY(445, -9, 67, -5, 62, -14, 72, -10, 70),
++	CABAC_ENTRY(446, -1, 61, 0, 57, -16, 67, -10, 69),
++	CABAC_ENTRY(447, -8, 66, -4, 61, -8, 53, -5, 66),
++	CABAC_ENTRY(448, -14, 66, -9, 60, -14, 59, -9, 64),
++	CABAC_ENTRY(449, 0, 59, 1, 54, -9, 52, -5, 58),
++	CABAC_ENTRY(450, 2, 59, 2, 58, -11, 68, 2, 59),
++	CABAC_ENTRY(451, 21, -13, 17, -10, 9, -2, 21, -10),
++	CABAC_ENTRY(452, 33, -14, 32, -13, 30, -10, 24, -11),
++	CABAC_ENTRY(453, 39, -7, 42, -9, 31, -4, 28, -8),
++	CABAC_ENTRY(454, 46, -2, 49, -5, 33, -1, 28, -1),
++	CABAC_ENTRY(455, 51, 2, 53, 0, 33, 7, 29, 3),
++	CABAC_ENTRY(456, 60, 6, 64, 3, 31, 12, 29, 9),
++	CABAC_ENTRY(457, 61, 17, 68, 10, 37, 23, 35, 20),
++	CABAC_ENTRY(458, 55, 34, 66, 27, 31, 38, 29, 36),
++	CABAC_ENTRY(459, 42, 62, 47, 57, 20, 64, 14, 67),
++};
++
++/*
++ * The hardware leaves out contexts that no slice uses, and has the groups in
++ * another order [A]. Its context 270 is the one for the end of the slice. That
++ * one has no start values.
++ */
++static const struct {
++	u16 hw;		/* first number in the hardware */
++	u16 ctx;	/* first ctxIdx */
++	u16 num;
++} cabac_groups[] = {
++	{ 0, 3, 30 },		/* types of macroblocks */
++	{ 30, 36, 240 },	/* up to the coefficients of 4x4 blocks */
++	{ 271, 399, 37 },	/* 8x8 blocks of frames */
++	{ 308, 277, 122 },	/* significant coefficients of fields */
++	{ 430, 436, 24 },	/* 8x8 blocks of fields */
++};
++
++/**
++ * vsp_cabac_init() - Compute the start values of all contexts
++ * @intra: I slice
++ * @idc: cabac_init_idc for the other slices
++ * @qp: QP of the slice, without offsets
++ * @states: result, in the order of the hardware: 126 - 2 * p for a p below 64,
++ *	    else 2 * p - 127, where p is preCtxState of the specification, 9.3.1.1
++ */
++void vsp_cabac_init(bool intra, unsigned int idc, int qp, u8 states[VSP_CABAC_NUM])
++{
++	const s8 (*mn)[2] = cabac_mn[intra ? CABAC_INTRA : min(idc, 2)];
++	unsigned int i, j;
++
++	memset(states, 0, VSP_CABAC_NUM);
++	for (i = 0; i < ARRAY_SIZE(cabac_groups); i++) {
++		for (j = 0; j < cabac_groups[i].num; j++) {
++			const s8 *v = mn[cabac_groups[i].ctx + j];
++			int p = clamp((v[0] * clamp(qp, 0, 51) >> 4) + v[1], 1, 126);
++
++			states[cabac_groups[i].hw + j] = p < 64 ? 126 - 2 * p : 2 * p - 127;
++		}
++	}
++}
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-core.c b/drivers/media/platform/sprd/vsp/sprd-vsp-core.c
+new file mode 100644
+index 0000000..9c89aeb
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-core.c
+@@ -0,0 +1,1166 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc VSP video decoder: V4L2 stateless driver
++ *
++ * The part that has nothing to do with a codec: device, buffers, power, and
++ * the running of jobs. It is based on
++ * - sprd-vsp-dec.c for the UMS9230 in the Xiaomi Redmi A5, GPL-2.0:
++ *   EberhartLeberhart <EberhartLeberhart@users.noreply.github.com>,
++ *   commit d27cb428dd80. Interrupts, reset, guard pages, and all else about
++ *   the hardware come from there.
++ * - sprd_vsp.c for the UMS512, GPL-2.0:
++ *   Copyright (C) 2012-2019 Spreadtrum Communications Inc.
++ *   The QoS register, and that the IOMMU can lose its setup in a reset.
++ * - visl, which has the frame of a stateless driver, GPL-2.0-or-later:
++ *   Copyright (C) 2022 Collabora, Ltd.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/iommu.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/scatterlist.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-ioctl.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "sprd-vsp.h"
++
++#define VSP_NAME		"sprd-vsp"
++#define VSP_MIN_CODED		SZ_256K
++#define VSP_MAX_CODED		SZ_4M
++#define VSP_AUTOSUSPEND_MS	500
++/*
++ * The bitstream reader reads ahead. An access behind the window of the IOMMU
++ * never gets an answer, and the bus stays busy. An access inside the window
++ * without a mapping is harmless: the IOMMU has a page for it.
++ */
++#define VSP_GUARD_SIZE		SZ_32M
++
++static struct vsp_ctx *file_to_ctx(struct file *file)
++{
++	return container_of(file_to_v4l2_fh(file), struct vsp_ctx, fh);
++}
++
++/* Hardware */
++
++/*
++ * Each address goes through here. Without translation, an address of the IOMMU
++ * window would be the address of something else.
++ */
++void vsp_write_addr(struct vsp_dev *vsp, u32 reg, dma_addr_t dma, size_t size)
++{
++	if (WARN_ON_ONCE(dma < vsp->win_start || !size || size - 1 > vsp->win_end - dma ||
++			 dma > vsp->win_end))
++		vsp->stopped = true;
++	vsp_write(vsp, reg, vsp->stopped ? 0 : lower_32_bits(dma >> 4));
++}
++
++static void vsp_mask_irqs(struct vsp_dev *vsp)
++{
++	vsp_write(vsp, VSP_MMU_INT_EN, 0);
++	vsp_write(vsp, VSP_INT_MASK, 0);
++	vsp_write(vsp, VSP_INT_CLR, VSP_INT_ALL);
++	vsp_write(vsp, VSP_MMU_INT_CLR, VSP_MMU_INT_ALL);
++}
++
++/* Without an idle bus, a reset or a power cut could stop the whole system. */
++static int vsp_wait_bus_idle(struct vsp_dev *vsp)
++{
++	u32 val;
++
++	if (vsp->dead)
++		return -EIO;
++	if (!read_poll_timeout(vsp_read, val, !val, 10, 20000, false, vsp, VSP_AXI_STS))
++		return 0;
++
++	dev_err(vsp->dev, "the bus stays busy (%08x), no decoding until a restart\n", val);
++	vsp->dead = true;
++	/* Keep the power on. */
++	pm_runtime_get_noresume(vsp->dev);
++
++	return -EIO;
++}
++
++/* Runs under a spinlock of the IOMMU. */
++static int vsp_reset_block(void *data)
++{
++	struct vsp_dev *vsp = data;
++	int ret;
++
++	/* A transfer must not run on while the IOMMU loses its setup. */
++	if (vsp_read(vsp, VSP_AXI_STS))
++		return -EBUSY;
++	ret = reset_control_bulk_assert(ARRAY_SIZE(vsp->resets), vsp->resets);
++	udelay(10);
++	ret = reset_control_bulk_deassert(ARRAY_SIZE(vsp->resets), vsp->resets) ?: ret;
++	udelay(10);
++	if (!ret)
++		vsp->mmu_lost = !(vsp_read(vsp, VSP_MMU_CFG) & 1);
++
++	return ret;
++}
++
++/**
++ * vsp_reset() - Reset the decoder, which is needed before each slice
++ * @vsp: the device
++ *
++ * The caller has cleared VSP_RUN or has not started the decoder.
++ */
++int vsp_reset(struct vsp_dev *vsp)
++{
++	int ret;
++
++	ret = vsp_wait_bus_idle(vsp);
++	if (ret)
++		return ret;
++
++	/* A late interrupt must not read registers of a block in reset. */
++	disable_irq(vsp->irq);
++	ret = sprd_iommu_reset_client(vsp->dev, vsp_reset_block, vsp);
++	enable_irq(vsp->irq);
++	if (ret) {
++		dev_err(vsp->dev, "reset: %d, no decoding any more\n", ret);
++		vsp->stopped = true;
++		/* With a busy bus, the power has to stay on. */
++		return vsp_wait_bus_idle(vsp) ?: ret;
++	}
++	dev_info_once(vsp->dev, "the reset %s the IOMMU\n",
++		      vsp->mmu_lost ? "clears" : "does not clear");
++	/* The values are from the device tree of Samsung. */
++	vsp_write(vsp, VSP_QOS, FIELD_PREP(VSP_QOS_AW, 1) | FIELD_PREP(VSP_QOS_AR, 1));
++
++	return 0;
++}
++
++/**
++ * vsp_run() - Start the hardware and wait for it
++ * @vsp: the device, with all registers of a slice set
++ * @deadline: when to give up, in jiffies
++ */
++int vsp_run(struct vsp_dev *vsp, unsigned long deadline)
++{
++	unsigned long now, left;
++	int ret;
++
++	/* The last check before the hardware writes to memory */
++	ret = vsp->stopped ? -EIO : sprd_iommu_check_client(vsp->dev);
++	if (ret) {
++		dev_err(vsp->dev, "not started: %d, no decoding any more\n", ret);
++		vsp->stopped = true;
++		return ret;
++	}
++	reinit_completion(&vsp->done);
++	vsp_write(vsp, VSP_INT_CLR, VSP_INT_ALL);
++	vsp_write(vsp, VSP_INT_MASK, VSP_INT_USED);
++	vsp_write(vsp, VSP_MMU_INT_EN, VSP_MMU_INT_ALL);
++	vsp_write(vsp, VSP_38, ~0);
++	now = jiffies;
++	left = time_before(now, deadline) ? deadline - now : 1;
++	vsp_write(vsp, VSP_RUN, 1);
++	vsp_write(vsp, VSP_START, VSP_START_VAL);
++
++	if (!wait_for_completion_timeout(&vsp->done, left)) {
++		dev_warn_ratelimited(vsp->dev, "timeout: int %04x, bus %08x, reader %08x\n",
++				     vsp_read(vsp, VSP_INT_RAW),
++				     vsp_read(vsp, VSP_AXI_STS),
++				     vsp_read(vsp, VSP_BSM_STATUS));
++		vsp_mask_irqs(vsp);
++		synchronize_irq(vsp->irq);
++		vsp->fresh = true;
++		ret = -ETIMEDOUT;
++	} else if (vsp->mmu_raw || vsp->int_raw & VSP_INT_ERRORS ||
++		   !(vsp->int_raw & (VSP_INT_DONE | VSP_INT_DONE2))) {
++		dev_dbg(vsp->dev, "error: int %04x, mmu %02x\n", vsp->int_raw, vsp->mmu_raw);
++		vsp->fresh = true;
++		ret = -EIO;
++	}
++	vsp_write(vsp, VSP_RUN, 0);
++
++	return ret;
++}
++
++static irqreturn_t vsp_irq(int irq, void *data)
++{
++	struct vsp_dev *vsp = data;
++	u32 raw = vsp_read(vsp, VSP_INT_RAW) & VSP_INT_USED;
++	u32 mmu = vsp_read(vsp, VSP_MMU_INT_RAW) & VSP_MMU_INT_ALL;
++
++	if (!raw && !mmu)
++		return IRQ_NONE;
++
++	vsp->int_raw = raw;
++	vsp->mmu_raw = mmu;
++	vsp_mask_irqs(vsp);
++	/* The write has to arrive before the interrupt is on again. */
++	vsp_read(vsp, VSP_INT_RAW);
++	complete(&vsp->done);
++
++	return IRQ_HANDLED;
++}
++
++/* Jobs */
++
++static void vsp_job_work(struct work_struct *work)
++{
++	struct vsp_dev *vsp = container_of(work, struct vsp_dev, job_work);
++	struct vsp_ctx *ctx = v4l2_m2m_get_curr_priv(vsp->m2m_dev);
++	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
++	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
++	struct media_request *req = src->vb2_buf.req_obj.req;
++	int ret;
++
++	if (req)
++		v4l2_ctrl_request_setup(req, &ctx->hdl);
++
++	ret = vsp->dead || vsp->stopped ? -EIO : vsp_h264_prepare(ctx, src);
++	if (!ret)
++		ret = pm_runtime_resume_and_get(vsp->dev);
++	if (!ret) {
++		mutex_lock(&vsp->hw_lock);
++		ret = vsp_h264_decode(ctx, dst);
++		/*
++		 * The memory can go away after this. A reset stops a slice that
++		 * did not end.
++		 */
++		vsp_write(vsp, VSP_RUN, 0);
++		if (ret ? vsp_reset(vsp) : vsp_wait_bus_idle(vsp))
++			ret = -EIO;
++		mutex_unlock(&vsp->hw_lock);
++		pm_runtime_put_autosuspend(vsp->dev);
++	}
++	if (ret)
++		dev_dbg(vsp->dev, "picture %u: %d\n", ctx->sequence, ret);
++
++	/* Not before: the timestamp finds references. */
++	v4l2_m2m_buf_copy_metadata(src, dst);
++	src->sequence = ctx->sequence;
++	dst->sequence = ctx->sequence++;
++	dst->field = V4L2_FIELD_NONE;
++	if (req)
++		v4l2_ctrl_request_complete(req, &ctx->hdl);
++	v4l2_m2m_buf_done_and_job_finish(vsp->m2m_dev, ctx->fh.m2m_ctx,
++					 ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
++}
++
++static void vsp_device_run(void *priv)
++{
++	struct vsp_ctx *ctx = priv;
++
++	/* The setup of the hardware waits several times, so it needs to sleep. */
++	queue_work(ctx->vsp->wq, &ctx->vsp->job_work);
++}
++
++static const struct v4l2_m2m_ops vsp_m2m_ops = {
++	.device_run = vsp_device_run,
++};
++
++/* Memory */
++
++static int vsp_dma_alloc(struct vsp_dev *vsp, struct vsp_dma *mem, size_t size)
++{
++	mem->cpu = dma_alloc_coherent(vsp->dev, size, &mem->dma, GFP_KERNEL);
++	if (!mem->cpu)
++		return -ENOMEM;
++	mem->size = size;
++
++	return 0;
++}
++
++static void vsp_dma_free(struct vsp_dev *vsp, struct vsp_dma *mem)
++{
++	if (mem->cpu)
++		dma_free_coherent(vsp->dev, mem->size, mem->cpu, mem->dma);
++	memset(mem, 0, sizeof(*mem));
++}
++
++/* Fill the end of the IOMMU window with one page. */
++static int vsp_guard_init(struct vsp_dev *vsp)
++{
++	struct iommu_domain *domain = iommu_get_domain_for_dev(vsp->dev);
++	unsigned int i, num = VSP_GUARD_SIZE / PAGE_SIZE;
++	struct scatterlist *sg;
++	dma_addr_t end;
++	int ret;
++
++	/* Without translation, the hardware could write anywhere. */
++	if (!domain || !(domain->type & __IOMMU_DOMAIN_PAGING))
++		return -ENODEV;
++	vsp->win_start = domain->geometry.aperture_start;
++	vsp->win_end = domain->geometry.aperture_end;
++
++	vsp->guard_page = alloc_page(GFP_KERNEL | __GFP_ZERO | GFP_DMA32);
++	if (!vsp->guard_page)
++		return -ENOMEM;
++	ret = sg_alloc_table(&vsp->guard, num, GFP_KERNEL);
++	if (ret)
++		goto free_page;
++	for_each_sgtable_sg(&vsp->guard, sg, i)
++		sg_set_page(sg, vsp->guard_page, PAGE_SIZE, 0);
++	ret = dma_map_sgtable(vsp->dev, &vsp->guard, DMA_BIDIRECTIONAL,
++			      DMA_ATTR_SKIP_CPU_SYNC);
++	if (ret)
++		goto free_table;
++
++	/* This only helps when it is really the end. */
++	end = sg_dma_address(vsp->guard.sgl) + sg_dma_len(vsp->guard.sgl) - 1;
++	if (vsp->guard.nents != 1 || end != domain->geometry.aperture_end) {
++		dev_err(vsp->dev, "guard pages end at %pad, not at the end of the window\n",
++			&end);
++		ret = -EINVAL;
++		goto unmap;
++	}
++
++	return 0;
++
++unmap:
++	dma_unmap_sgtable(vsp->dev, &vsp->guard, DMA_BIDIRECTIONAL,
++			  DMA_ATTR_SKIP_CPU_SYNC);
++free_table:
++	sg_free_table(&vsp->guard);
++free_page:
++	__free_page(vsp->guard_page);
++	vsp->guard_page = NULL;
++	return ret;
++}
++
++static void vsp_guard_exit(struct vsp_dev *vsp)
++{
++	if (!vsp->guard_page)
++		return;
++	dma_unmap_sgtable(vsp->dev, &vsp->guard, DMA_BIDIRECTIONAL,
++			  DMA_ATTR_SKIP_CPU_SYNC);
++	sg_free_table(&vsp->guard);
++	__free_page(vsp->guard_page);
++}
++
++/* Queues */
++
++static u32 vsp_mb_info_size(struct vsp_ctx *ctx)
++{
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++
++	return PAGE_ALIGN(pix->width / 16 * (pix->height / 16) * VSP_MB_INFO_SIZE);
++}
++
++static int vsp_queue_setup(struct vb2_queue *vq, unsigned int *num_buffers,
++			   unsigned int *num_planes, unsigned int sizes[],
++			   struct device *alloc_devs[])
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vq);
++	const struct v4l2_format *f = V4L2_TYPE_IS_OUTPUT(vq->type) ?
++				      &ctx->coded_fmt : &ctx->decoded_fmt;
++	u32 size = f->fmt.pix_mp.plane_fmt[0].sizeimage;
++
++	if (*num_planes)
++		return *num_planes != 1 || sizes[0] < size ? -EINVAL : 0;
++
++	*num_planes = 1;
++	sizes[0] = size;
++
++	return 0;
++}
++
++/* Called for each new memory, also when a client imports another one. */
++static int vsp_buf_init(struct vb2_buffer *vb)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct vsp_buf *buf = to_vsp_buf(vb);
++	struct vsp_dma mb_info = { };
++	int ret;
++
++	if (V4L2_TYPE_IS_OUTPUT(vb->type))
++		return 0;
++
++	ret = vsp_dma_alloc(ctx->vsp, &mb_info, vsp_mb_info_size(ctx));
++	if (ret)
++		return ret;
++
++	mutex_lock(&ctx->vsp->hw_lock);
++	buf->mb_info = mb_info;
++	buf->dma = vb2_dma_contig_plane_dma_addr(vb, 0);
++	buf->size = vb2_plane_size(vb, 0);
++	mutex_unlock(&ctx->vsp->hw_lock);
++
++	return 0;
++}
++
++static void vsp_buf_cleanup(struct vb2_buffer *vb)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	struct vsp_buf *buf = to_vsp_buf(vb);
++
++	if (V4L2_TYPE_IS_OUTPUT(vb->type))
++		return;
++
++	mutex_lock(&ctx->vsp->hw_lock);
++	buf->dma = 0;
++	buf->size = 0;
++	vsp_dma_free(ctx->vsp, &buf->mb_info);
++	mutex_unlock(&ctx->vsp->hw_lock);
++}
++
++static int vsp_buf_out_validate(struct vb2_buffer *vb)
++{
++	to_vb2_v4l2_buffer(vb)->field = V4L2_FIELD_NONE;
++	return 0;
++}
++
++static int vsp_buf_prepare(struct vb2_buffer *vb)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++	u32 size;
++
++	if (V4L2_TYPE_IS_OUTPUT(vb->type))
++		return vb2_get_plane_payload(vb, 0) ? 0 : -EINVAL;
++
++	size = ctx->decoded_fmt.fmt.pix_mp.plane_fmt[0].sizeimage;
++	if (vb2_plane_size(vb, 0) < size)
++		return -EINVAL;
++	/* The registers have no room for the lowest bits. */
++	if (!IS_ALIGNED(vb2_dma_contig_plane_dma_addr(vb, 0), 16))
++		return -EINVAL;
++	vb2_set_plane_payload(vb, 0, size);
++
++	return 0;
++}
++
++static void vsp_buf_queue(struct vb2_buffer *vb)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++
++	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
++}
++
++static void vsp_return_buffers(struct vb2_queue *vq, enum vb2_buffer_state state)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vq);
++	struct vb2_v4l2_buffer *vbuf;
++
++	for (;;) {
++		if (V4L2_TYPE_IS_OUTPUT(vq->type))
++			vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
++		else
++			vbuf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
++		if (!vbuf)
++			return;
++		if (state == VB2_BUF_STATE_ERROR)
++			v4l2_ctrl_request_complete(vbuf->vb2_buf.req_obj.req, &ctx->hdl);
++		v4l2_m2m_buf_done(vbuf, state);
++	}
++}
++
++static void vsp_free_coded(struct vsp_ctx *ctx)
++{
++	kvfree(ctx->stream);
++	ctx->stream = NULL;
++	vsp_dma_free(ctx->vsp, &ctx->staging);
++}
++
++static int vsp_alloc_coded(struct vsp_ctx *ctx)
++{
++	u32 size = ctx->coded_fmt.fmt.pix_mp.plane_fmt[0].sizeimage;
++
++	ctx->stream_size = size;
++	ctx->stream = kvmalloc(size, GFP_KERNEL);
++	if (!ctx->stream)
++		return -ENOMEM;
++
++	return vsp_dma_alloc(ctx->vsp, &ctx->staging,
++			     PAGE_ALIGN(size + VSP_MAX_SLICES * VSP_STAGED_SIZE(0)));
++}
++
++static void vsp_free_blank(struct vsp_ctx *ctx)
++{
++	vsp_dma_free(ctx->vsp, &ctx->blank);
++	vsp_dma_free(ctx->vsp, &ctx->blank_mb_info);
++}
++
++static int vsp_alloc_blank(struct vsp_ctx *ctx)
++{
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++	u32 luma = pix->plane_fmt[0].bytesperline * pix->height;
++	int ret;
++
++	ret = vsp_dma_alloc(ctx->vsp, &ctx->blank, pix->plane_fmt[0].sizeimage) ?:
++	      vsp_dma_alloc(ctx->vsp, &ctx->blank_mb_info, vsp_mb_info_size(ctx));
++	if (ret)
++		return ret;
++	/* Black */
++	memset(ctx->blank.cpu, 16, luma);
++	memset(ctx->blank.cpu + luma, 128, luma / 2);
++
++	return 0;
++}
++
++static int vsp_start_streaming(struct vb2_queue *vq, unsigned int count)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vq);
++	int ret;
++
++	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		ret = vsp_alloc_coded(ctx);
++		if (ret)
++			vsp_free_coded(ctx);
++	} else {
++		ctx->sequence = 0;
++		ret = vsp_alloc_blank(ctx);
++		if (ret)
++			vsp_free_blank(ctx);
++	}
++	if (ret)
++		vsp_return_buffers(vq, VB2_BUF_STATE_QUEUED);
++
++	return ret;
++}
++
++static void vsp_stop_streaming(struct vb2_queue *vq)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vq);
++
++	/* v4l2-mem2mem has waited for the running job already. */
++	vsp_return_buffers(vq, VB2_BUF_STATE_ERROR);
++	if (V4L2_TYPE_IS_OUTPUT(vq->type))
++		vsp_free_coded(ctx);
++	else
++		vsp_free_blank(ctx);
++}
++
++static void vsp_buf_request_complete(struct vb2_buffer *vb)
++{
++	struct vsp_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
++
++	v4l2_ctrl_request_complete(vb->req_obj.req, &ctx->hdl);
++}
++
++static const struct vb2_ops vsp_qops = {
++	.queue_setup = vsp_queue_setup,
++	.buf_init = vsp_buf_init,
++	.buf_cleanup = vsp_buf_cleanup,
++	.buf_out_validate = vsp_buf_out_validate,
++	.buf_prepare = vsp_buf_prepare,
++	.buf_queue = vsp_buf_queue,
++	.start_streaming = vsp_start_streaming,
++	.stop_streaming = vsp_stop_streaming,
++	.buf_request_complete = vsp_buf_request_complete,
++};
++
++static int vsp_queue_init(void *priv, struct vb2_queue *src_vq,
++			  struct vb2_queue *dst_vq)
++{
++	struct vsp_ctx *ctx = priv;
++	int ret;
++
++	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	src_vq->drv_priv = ctx;
++	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
++	src_vq->ops = &vsp_qops;
++	src_vq->mem_ops = &vb2_dma_contig_memops;
++	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	src_vq->lock = &ctx->vb_mutex;
++	src_vq->dev = ctx->vsp->dev;
++	/* VA-API needs no requests, Chromium and GStreamer use them. */
++	src_vq->supports_requests = true;
++	ret = vb2_queue_init(src_vq);
++	if (ret)
++		return ret;
++
++	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
++	dst_vq->drv_priv = ctx;
++	dst_vq->buf_struct_size = sizeof(struct vsp_buf);
++	dst_vq->ops = &vsp_qops;
++	dst_vq->mem_ops = &vb2_dma_contig_memops;
++	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	dst_vq->lock = &ctx->vb_mutex;
++	dst_vq->dev = ctx->vsp->dev;
++	dst_vq->max_num_buffers = VSP_MAX_PICTURES;
++
++	return vb2_queue_init(dst_vq);
++}
++
++/* Formats */
++
++static void vsp_fill_decoded(struct v4l2_pix_format_mplane *pix)
++{
++	u32 stride = ALIGN(pix->width, VSP_STRIDE_ALIGN);
++
++	pix->pixelformat = V4L2_PIX_FMT_NV12;
++	pix->width = ALIGN(pix->width, 16);
++	pix->height = ALIGN(pix->height, 16);
++	pix->field = V4L2_FIELD_NONE;
++	pix->num_planes = 1;
++	pix->plane_fmt[0].bytesperline = stride;
++	pix->plane_fmt[0].sizeimage = stride * pix->height * 3 / 2;
++}
++
++static int vsp_querycap(struct file *file, void *priv, struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, VSP_NAME, sizeof(cap->driver));
++	strscpy(cap->card, "Unisoc VSP decoder", sizeof(cap->card));
++
++	return 0;
++}
++
++static int vsp_enum_framesizes(struct file *file, void *priv,
++			       struct v4l2_frmsizeenum *fsize)
++{
++	if (fsize->index || fsize->pixel_format != V4L2_PIX_FMT_H264_SLICE)
++		return -EINVAL;
++
++	fsize->type = V4L2_FRMSIZE_TYPE_CONTINUOUS;
++	fsize->stepwise.min_width = VSP_MIN_SIZE;
++	fsize->stepwise.max_width = VSP_MAX_WIDTH;
++	fsize->stepwise.step_width = 1;
++	fsize->stepwise.min_height = VSP_MIN_SIZE;
++	fsize->stepwise.max_height = vsp_has(VSP_FEAT_PORTRAIT) ? VSP_MAX_WIDTH :
++								  VSP_MAX_HEIGHT;
++	fsize->stepwise.step_height = 1;
++
++	return 0;
++}
++
++static int vsp_enum_fmt_out(struct file *file, void *priv, struct v4l2_fmtdesc *f)
++{
++	if (f->index)
++		return -EINVAL;
++	f->pixelformat = V4L2_PIX_FMT_H264_SLICE;
++
++	return 0;
++}
++
++static int vsp_enum_fmt_cap(struct file *file, void *priv, struct v4l2_fmtdesc *f)
++{
++	if (f->index)
++		return -EINVAL;
++	f->pixelformat = V4L2_PIX_FMT_NV12;
++
++	return 0;
++}
++
++static int vsp_g_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	*f = file_to_ctx(file)->coded_fmt;
++	return 0;
++}
++
++static int vsp_g_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	*f = file_to_ctx(file)->decoded_fmt;
++	return 0;
++}
++
++static int vsp_try_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++	u32 *size = &pix->plane_fmt[0].sizeimage;
++
++	pix->pixelformat = V4L2_PIX_FMT_H264_SLICE;
++	pix->width = clamp(pix->width, VSP_MIN_SIZE, VSP_MAX_WIDTH);
++	/* Width or height can be long, but not both. */
++	pix->height = clamp(pix->height, VSP_MIN_SIZE,
++			    vsp_has(VSP_FEAT_PORTRAIT) && pix->width <= VSP_MAX_HEIGHT ?
++			    VSP_MAX_WIDTH : VSP_MAX_HEIGHT);
++	pix->field = V4L2_FIELD_NONE;
++	pix->num_planes = 1;
++	pix->plane_fmt[0].bytesperline = 0;
++	if (!*size)
++		*size = pix->width * pix->height;
++	*size = clamp(*size, VSP_MIN_CODED, VSP_MAX_CODED);
++
++	return 0;
++}
++
++static int vsp_try_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	const struct v4l2_pix_format_mplane *coded =
++		&file_to_ctx(file)->coded_fmt.fmt.pix_mp;
++	struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
++
++	/* The decoder does not scale: the coded size decides. */
++	pix->width = coded->width;
++	pix->height = coded->height;
++	pix->colorspace = coded->colorspace;
++	pix->xfer_func = coded->xfer_func;
++	pix->ycbcr_enc = coded->ycbcr_enc;
++	pix->quantization = coded->quantization;
++	vsp_fill_decoded(pix);
++
++	return 0;
++}
++
++static void vsp_reset_decoded(struct vsp_ctx *ctx)
++{
++	ctx->decoded_fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	ctx->decoded_fmt.fmt.pix_mp = ctx->coded_fmt.fmt.pix_mp;
++	vsp_fill_decoded(&ctx->decoded_fmt.fmt.pix_mp);
++}
++
++static int vsp_s_fmt_out(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct vsp_ctx *ctx = file_to_ctx(file);
++
++	/* All pictures have to fit to the coded size. */
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)) ||
++	    vb2_is_busy(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)))
++		return -EBUSY;
++
++	vsp_try_fmt_out(file, priv, f);
++	ctx->coded_fmt = *f;
++	vsp_reset_decoded(ctx);
++
++	return 0;
++}
++
++static int vsp_s_fmt_cap(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct vsp_ctx *ctx = file_to_ctx(file);
++
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
++		return -EBUSY;
++
++	vsp_try_fmt_cap(file, priv, f);
++	ctx->decoded_fmt = *f;
++
++	return 0;
++}
++
++/*
++ * No VIDIOC_REMOVE_BUFS: it could free a buffer while a job looks for its
++ * references.
++ */
++static const struct v4l2_ioctl_ops vsp_ioctl_ops = {
++	.vidioc_querycap = vsp_querycap,
++	.vidioc_enum_framesizes = vsp_enum_framesizes,
++
++	.vidioc_enum_fmt_vid_cap = vsp_enum_fmt_cap,
++	.vidioc_g_fmt_vid_cap_mplane = vsp_g_fmt_cap,
++	.vidioc_try_fmt_vid_cap_mplane = vsp_try_fmt_cap,
++	.vidioc_s_fmt_vid_cap_mplane = vsp_s_fmt_cap,
++
++	.vidioc_enum_fmt_vid_out = vsp_enum_fmt_out,
++	.vidioc_g_fmt_vid_out_mplane = vsp_g_fmt_out,
++	.vidioc_try_fmt_vid_out_mplane = vsp_try_fmt_out,
++	.vidioc_s_fmt_vid_out_mplane = vsp_s_fmt_out,
++
++	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
++	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
++	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
++	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
++	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
++	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
++
++	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
++	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
++
++	.vidioc_decoder_cmd = v4l2_m2m_ioctl_stateless_decoder_cmd,
++	.vidioc_try_decoder_cmd = v4l2_m2m_ioctl_stateless_try_decoder_cmd,
++
++	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++};
++
++/* Controls */
++
++/* Refuse early what cannot work, so that clients use software instead. */
++static int vsp_try_ctrl(struct v4l2_ctrl *ctrl)
++{
++	switch (ctrl->id) {
++	case V4L2_CID_STATELESS_H264_SPS:
++		return vsp_h264_check(ctrl->p_new.p_h264_sps, NULL);
++	case V4L2_CID_STATELESS_H264_PPS:
++		return vsp_h264_check(NULL, ctrl->p_new.p_h264_pps);
++	default:
++		return 0;
++	}
++}
++
++static const struct v4l2_ctrl_ops vsp_ctrl_ops = {
++	.try_ctrl = vsp_try_ctrl,
++};
++
++/* The value after open has to be one that the driver takes. */
++static const struct v4l2_ctrl_h264_sps vsp_default_sps = {
++	.profile_idc = 66,
++	.chroma_format_idc = 1,
++	.flags = V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY,
++};
++
++static const struct v4l2_ctrl_config vsp_ctrls[] = {
++	{
++		.id = V4L2_CID_STATELESS_H264_SPS,
++		.ops = &vsp_ctrl_ops,
++		.p_def.p_const = &vsp_default_sps,
++	},
++	{ .id = V4L2_CID_STATELESS_H264_PPS, .ops = &vsp_ctrl_ops },
++	{ .id = V4L2_CID_STATELESS_H264_SCALING_MATRIX },
++	{ .id = V4L2_CID_STATELESS_H264_DECODE_PARAMS },
++	{
++		.id = V4L2_CID_STATELESS_H264_DECODE_MODE,
++		.min = V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED,
++		.max = V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED,
++		.def = V4L2_STATELESS_H264_DECODE_MODE_FRAME_BASED,
++	}, {
++		.id = V4L2_CID_STATELESS_H264_START_CODE,
++		.min = V4L2_STATELESS_H264_START_CODE_ANNEX_B,
++		.max = V4L2_STATELESS_H264_START_CODE_ANNEX_B,
++		.def = V4L2_STATELESS_H264_START_CODE_ANNEX_B,
++	},
++};
++
++static int vsp_init_ctrls(struct vsp_ctx *ctx)
++{
++	u32 max = vsp_has(VSP_FEATS_HIGH) ? V4L2_MPEG_VIDEO_H264_PROFILE_HIGH :
++		  vsp_has(VSP_FEATS_MAIN) ? V4L2_MPEG_VIDEO_H264_PROFILE_MAIN :
++		  V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE;
++	struct v4l2_ctrl_handler *hdl = &ctx->hdl;
++	unsigned int i;
++	int ret;
++
++	v4l2_ctrl_handler_init(hdl, ARRAY_SIZE(vsp_ctrls) + 1);
++	for (i = 0; i < ARRAY_SIZE(vsp_ctrls); i++)
++		v4l2_ctrl_new_custom(hdl, &vsp_ctrls[i], NULL);
++	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_PROFILE, max,
++			       BIT(V4L2_MPEG_VIDEO_H264_PROFILE_EXTENDED),
++			       V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE);
++	ret = hdl->error ?: v4l2_ctrl_handler_setup(hdl);
++	if (ret) {
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++	ctx->fh.ctrl_handler = hdl;
++
++	return 0;
++}
++
++/* Files. Browsers open the device often, so this leaves the hardware alone. */
++
++static int vsp_open(struct file *file)
++{
++	struct vsp_dev *vsp = video_drvdata(file);
++	struct vsp_ctx *ctx;
++	int ret;
++
++	ctx = kzalloc_obj(*ctx);
++	if (!ctx)
++		return -ENOMEM;
++	ctx->h264 = kvzalloc_obj(*ctx->h264);
++	if (!ctx->h264) {
++		ret = -ENOMEM;
++		goto free_ctx;
++	}
++
++	ctx->vsp = vsp;
++	mutex_init(&ctx->vb_mutex);
++	v4l2_fh_init(&ctx->fh, video_devdata(file));
++	ret = vsp_init_ctrls(ctx);
++	if (ret)
++		goto exit_fh;
++
++	ctx->coded_fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	ctx->coded_fmt.fmt.pix_mp.colorspace = V4L2_COLORSPACE_REC709;
++	vsp_try_fmt_out(file, NULL, &ctx->coded_fmt);
++	vsp_reset_decoded(ctx);
++
++	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(vsp->m2m_dev, ctx, vsp_queue_init);
++	if (IS_ERR(ctx->fh.m2m_ctx)) {
++		ret = PTR_ERR(ctx->fh.m2m_ctx);
++		goto free_hdl;
++	}
++	v4l2_fh_add(&ctx->fh, file);
++
++	return 0;
++
++free_hdl:
++	v4l2_ctrl_handler_free(&ctx->hdl);
++exit_fh:
++	v4l2_fh_exit(&ctx->fh);
++	mutex_destroy(&ctx->vb_mutex);
++	kvfree(ctx->h264);
++free_ctx:
++	kfree(ctx);
++	return ret;
++}
++
++static int vsp_release(struct file *file)
++{
++	struct vsp_ctx *ctx = file_to_ctx(file);
++
++	/* Waits for the running job. */
++	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
++	v4l2_fh_del(&ctx->fh, file);
++	v4l2_ctrl_handler_free(&ctx->hdl);
++	v4l2_fh_exit(&ctx->fh);
++	mutex_destroy(&ctx->vb_mutex);
++	kvfree(ctx->h264);
++	kfree(ctx);
++
++	return 0;
++}
++
++static const struct v4l2_file_operations vsp_fops = {
++	.owner = THIS_MODULE,
++	.open = vsp_open,
++	.release = vsp_release,
++	.poll = v4l2_m2m_fop_poll,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = v4l2_m2m_fop_mmap,
++};
++
++static int vsp_req_validate(struct media_request *req)
++{
++	if (vb2_request_buffer_cnt(req) != 1)
++		return -EINVAL;
++
++	return vb2_request_validate(req);
++}
++
++static const struct media_device_ops vsp_media_ops = {
++	.req_validate = vsp_req_validate,
++	.req_queue = v4l2_m2m_request_queue,
++};
++
++/* Power */
++
++static int vsp_runtime_suspend(struct device *dev)
++{
++	struct vsp_dev *vsp = dev_get_drvdata(dev);
++
++	if (vsp_read(vsp, VSP_AXI_STS))
++		return -EBUSY;
++	/* The handler reads registers, so it must not run without clocks. */
++	disable_irq(vsp->irq);
++	clk_bulk_disable_unprepare(vsp->num_clks, vsp->clks);
++
++	return 0;
++}
++
++static int vsp_runtime_resume(struct device *dev)
++{
++	struct vsp_dev *vsp = dev_get_drvdata(dev);
++	int ret;
++
++	ret = clk_bulk_prepare_enable(vsp->num_clks, vsp->clks);
++	if (ret)
++		return ret;
++	vsp_mask_irqs(vsp);
++	vsp->fresh = true;
++	enable_irq(vsp->irq);
++
++	return 0;
++}
++
++static int vsp_suspend(struct device *dev)
++{
++	struct vsp_dev *vsp = dev_get_drvdata(dev);
++	int ret;
++
++	v4l2_m2m_suspend(vsp->m2m_dev);
++	/* To cut the power now would stop the whole system. */
++	ret = vsp->dead ? -EBUSY : pm_runtime_force_suspend(dev);
++	if (ret)
++		v4l2_m2m_resume(vsp->m2m_dev);
++
++	return ret;
++}
++
++static int vsp_resume(struct device *dev)
++{
++	struct vsp_dev *vsp = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	v4l2_m2m_resume(vsp->m2m_dev);
++
++	return ret;
++}
++
++static const struct dev_pm_ops vsp_pm_ops = {
++	RUNTIME_PM_OPS(vsp_runtime_suspend, vsp_runtime_resume, NULL)
++	SYSTEM_SLEEP_PM_OPS(vsp_suspend, vsp_resume)
++};
++
++/* Device */
++
++static int vsp_register(struct vsp_dev *vsp)
++{
++	struct video_device *vfd = &vsp->vfd;
++	int ret;
++
++	ret = v4l2_device_register(vsp->dev, &vsp->v4l2_dev);
++	if (ret)
++		return ret;
++	vsp->m2m_dev = v4l2_m2m_init(&vsp_m2m_ops);
++	if (IS_ERR(vsp->m2m_dev)) {
++		ret = PTR_ERR(vsp->m2m_dev);
++		goto unregister_v4l2;
++	}
++
++	vsp->mdev.dev = vsp->dev;
++	strscpy(vsp->mdev.model, VSP_NAME, sizeof(vsp->mdev.model));
++	media_device_init(&vsp->mdev);
++	vsp->mdev.ops = &vsp_media_ops;
++	vsp->v4l2_dev.mdev = &vsp->mdev;
++
++	strscpy(vfd->name, VSP_NAME, sizeof(vfd->name));
++	vfd->vfl_dir = VFL_DIR_M2M;
++	vfd->fops = &vsp_fops;
++	vfd->ioctl_ops = &vsp_ioctl_ops;
++	vfd->release = video_device_release_empty;
++	vfd->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
++	vfd->lock = &vsp->lock;
++	vfd->v4l2_dev = &vsp->v4l2_dev;
++	video_set_drvdata(vfd, vsp);
++
++	ret = video_register_device(vfd, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto cleanup_media;
++	ret = v4l2_m2m_register_media_controller(vsp->m2m_dev, vfd,
++						 MEDIA_ENT_F_PROC_VIDEO_DECODER);
++	if (ret)
++		goto unregister_video;
++	ret = media_device_register(&vsp->mdev);
++	if (ret)
++		goto unregister_mc;
++
++	return 0;
++
++unregister_mc:
++	v4l2_m2m_unregister_media_controller(vsp->m2m_dev);
++unregister_video:
++	video_unregister_device(vfd);
++cleanup_media:
++	media_device_cleanup(&vsp->mdev);
++	v4l2_m2m_release(vsp->m2m_dev);
++unregister_v4l2:
++	v4l2_device_unregister(&vsp->v4l2_dev);
++	return ret;
++}
++
++static int vsp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct resource *res;
++	struct vsp_dev *vsp;
++	int ret;
++
++	vsp = devm_kzalloc(dev, sizeof(*vsp), GFP_KERNEL);
++	if (!vsp)
++		return -ENOMEM;
++	vsp->dev = dev;
++	platform_set_drvdata(pdev, vsp);
++	mutex_init(&vsp->lock);
++	mutex_init(&vsp->hw_lock);
++	init_completion(&vsp->done);
++	INIT_WORK(&vsp->job_work, vsp_job_work);
++	vsp_h264_init_coeff_token(vsp->coeff_token);
++
++	/* The first registers belong to sprd-iommu, which has reserved them. */
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -EINVAL;
++	vsp->base = devm_ioremap(dev, res->start, resource_size(res));
++	if (!vsp->base)
++		return -ENOMEM;
++
++	vsp->num_clks = devm_clk_bulk_get_all(dev, &vsp->clks);
++	if (vsp->num_clks < 0)
++		return dev_err_probe(dev, vsp->num_clks, "no clocks\n");
++	vsp->resets[0].id = "core";
++	vsp->resets[1].id = "global";
++	ret = devm_reset_control_bulk_get_exclusive(dev, ARRAY_SIZE(vsp->resets),
++						    vsp->resets);
++	if (ret)
++		return dev_err_probe(dev, ret, "no resets\n");
++
++	vsp->irq = platform_get_irq(pdev, 0);
++	if (vsp->irq < 0)
++		return vsp->irq;
++	/* On while the clocks are on */
++	ret = devm_request_irq(dev, vsp->irq, vsp_irq, IRQF_NO_AUTOEN, dev_name(dev), vsp);
++	if (ret)
++		return dev_err_probe(dev, ret, "no interrupt\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++	vb2_dma_contig_set_max_seg_size(dev, UINT_MAX);
++
++	vsp->wq = devm_alloc_ordered_workqueue(dev, VSP_NAME, WQ_HIGHPRI);
++	if (!vsp->wq)
++		return -ENOMEM;
++
++	/* First of all buffers, so that it gets the end of the window */
++	ret = vsp_guard_init(vsp);
++	if (ret)
++		return dev_err_probe(dev, ret, "no guard pages\n");
++
++	pm_runtime_set_autosuspend_delay(dev, VSP_AUTOSUSPEND_MS);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_enable(dev);
++
++	ret = vsp_register(vsp);
++	if (ret) {
++		dev_err_probe(dev, ret, "cannot register\n");
++		goto disable_pm;
++	}
++
++	return 0;
++
++disable_pm:
++	pm_runtime_dont_use_autosuspend(dev);
++	pm_runtime_disable(dev);
++	vsp_guard_exit(vsp);
++	return ret;
++}
++
++static void vsp_remove(struct platform_device *pdev)
++{
++	struct vsp_dev *vsp = platform_get_drvdata(pdev);
++
++	media_device_unregister(&vsp->mdev);
++	v4l2_m2m_unregister_media_controller(vsp->m2m_dev);
++	video_unregister_device(&vsp->vfd);
++	media_device_cleanup(&vsp->mdev);
++	v4l2_m2m_release(vsp->m2m_dev);
++	v4l2_device_unregister(&vsp->v4l2_dev);
++
++	pm_runtime_dont_use_autosuspend(&pdev->dev);
++	/* Turns a sleeping hardware not on, and an active one off */
++	if (!vsp->dead)
++		pm_runtime_force_suspend(&pdev->dev);
++	else
++		pm_runtime_disable(&pdev->dev);
++	vsp_guard_exit(vsp);
++}
++
++static const struct of_device_id vsp_of_match[] = {
++	{ .compatible = "sprd,ums512-vsp" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, vsp_of_match);
++
++static struct platform_driver vsp_driver = {
++	.probe = vsp_probe,
++	.remove = vsp_remove,
++	.driver = {
++		.name = VSP_NAME,
++		.pm = pm_ptr(&vsp_pm_ops),
++		.of_match_table = vsp_of_match,
++		/* An open device must not lose its driver. */
++		.suppress_bind_attrs = true,
++	},
++};
++
++module_platform_driver(vsp_driver);
++
++MODULE_DESCRIPTION("Unisoc VSP video decoder");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.c b/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.c
+new file mode 100644
+index 0000000..07fe609
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.c
+@@ -0,0 +1,522 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * H.264 slice headers and reference lists for the decoder of the Unisoc VSP.
++ *
++ * Written from the H.264 specification, sections 7.3.3, 7.4.1, and 8.2.4.3.
++ * This file also builds in user space, for the fuzzer.
++ */
++
++#include <linux/bits.h>
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++
++#include "sprd-vsp-h264-parse.h"
++
++#define NAL_SLICE		1
++#define NAL_PARTITION_A		2
++#define NAL_PARTITION_C		4
++#define NAL_IDR			5
++
++#define FLAG(p, name)		(!!((p)->flags & V4L2_H264_##name))
++
++/* A reader that leaves out the emulation prevention bytes. */
++struct vsp_bits {
++	const u8 *data;
++	u32 size;
++	u32 pos;
++	u32 count;
++	u8 zeros;
++	u8 cur;
++	u8 left;
++	/* Read past the end, or a value without meaning */
++	bool bad;
++};
++
++static u32 get_bit(struct vsp_bits *b)
++{
++	if (!b->left) {
++		if (b->zeros >= 2 && b->pos < b->size && b->data[b->pos] == 3) {
++			b->pos++;
++			b->zeros = 0;
++		}
++		if (b->pos >= b->size) {
++			b->bad = true;
++			return 0;
++		}
++		b->cur = b->data[b->pos++];
++		b->zeros = b->cur ? 0 : min(b->zeros + 1, 2);
++		b->left = 8;
++	}
++	b->left--;
++	b->count++;
++
++	return b->cur >> b->left & 1;
++}
++
++static u32 count_escapes(const u8 *data, u32 size)
++{
++	u32 zeros = 0, num = 0, i;
++
++	for (i = 0; i < size; i++) {
++		if (zeros >= 2 && data[i] == 3) {
++			zeros = 0;
++			num++;
++		} else {
++			zeros = data[i] ? 0 : zeros + 1;
++		}
++	}
++
++	return num;
++}
++
++static u32 get_bits(struct vsp_bits *b, unsigned int n)
++{
++	u32 val = 0;
++
++	while (n--)
++		val = val << 1 | get_bit(b);
++
++	return val;
++}
++
++static u32 get_ue(struct vsp_bits *b)
++{
++	unsigned int zeros = 0;
++
++	while (!get_bit(b)) {
++		if (b->bad || ++zeros > 31) {
++			b->bad = true;
++			return 0;
++		}
++	}
++
++	return BIT(zeros) - 1 + get_bits(b, zeros);
++}
++
++static s32 get_se(struct vsp_bits *b)
++{
++	u32 val = get_ue(b);
++
++	return val & 1 ? (s32)(val / 2 + 1) : -(s32)(val / 2);
++}
++
++static u32 get_ue_max(struct vsp_bits *b, u32 max)
++{
++	u32 val = get_ue(b);
++
++	if (val > max) {
++		b->bad = true;
++		return 0;
++	}
++
++	return val;
++}
++
++static s32 get_se_range(struct vsp_bits *b, s32 low, s32 high)
++{
++	s32 val = get_se(b);
++
++	if (val < low || val > high) {
++		b->bad = true;
++		return 0;
++	}
++
++	return val;
++}
++
++/* ref_pic_list_modification() for one list */
++static void get_ref_mods(struct vsp_bits *b, struct vsp_h264_slice *sl,
++			 unsigned int list)
++{
++	unsigned int i;
++
++	if (!get_bit(b))
++		return;
++
++	for (i = 0; i <= 2 * VSP_H264_MAX_REFS; i++) {
++		u32 idc = get_ue_max(b, 3);
++		u32 val;
++
++		if (b->bad || idc == 3)
++			return;
++		if (i == 2 * VSP_H264_MAX_REFS)
++			break;
++		val = get_ue(b);
++		sl->ref_mods[list][i].idc = idc;
++		sl->ref_mods[list][i].val = val;
++		sl->num_ref_mods[list] = i + 1;
++	}
++	b->bad = true;
++}
++
++/* pred_weight_table() */
++static void get_weights(struct vsp_bits *b, struct vsp_h264_slice *sl,
++			unsigned int lists)
++{
++	unsigned int list, i, j;
++
++	sl->has_weights = true;
++	sl->luma_denom = get_ue_max(b, 7);
++	sl->chroma_denom = get_ue_max(b, 7);
++	for (list = 0; list < lists; list++) {
++		for (i = 0; i < sl->num_ref_idx[list] && !b->bad; i++) {
++			struct vsp_h264_weight *w = &sl->weights[list][i];
++
++			w->weight[0] = BIT(sl->luma_denom);
++			w->weight[1] = BIT(sl->chroma_denom);
++			w->weight[2] = BIT(sl->chroma_denom);
++			if (get_bit(b)) {
++				w->weight[0] = get_se_range(b, -128, 127);
++				w->offset[0] = get_se_range(b, -128, 127);
++			}
++			if (!get_bit(b))
++				continue;
++			for (j = 1; j < 3; j++) {
++				w->weight[j] = get_se_range(b, -128, 127);
++				w->offset[j] = get_se_range(b, -128, 127);
++			}
++		}
++	}
++}
++
++static void skip_marking(struct vsp_bits *b, bool idr)
++{
++	unsigned int i;
++
++	if (idr) {
++		get_bits(b, 2);
++		return;
++	}
++	if (!get_bit(b))
++		return;
++
++	for (i = 0; i <= 4 * VSP_H264_MAX_REFS; i++) {
++		u32 op = get_ue_max(b, 6);
++
++		if (b->bad || !op)
++			return;
++		if (op != 5)
++			get_ue(b);
++		if (op == 3)
++			get_ue(b);
++	}
++	b->bad = true;
++}
++
++/**
++ * vsp_h264_find_slice() - Find the next slice in a picture
++ * @data: the picture, Annex B
++ * @size: bytes in @data
++ * @pos: start of the search, then the position of the NAL unit header
++ * @nal_size: bytes of the NAL unit without trailing zeros
++ *
++ * Return: 1 for a slice, 0 at the end, -EOPNOTSUPP for a partitioned slice.
++ */
++int vsp_h264_find_slice(const u8 *data, u32 size, u32 *pos, u32 *nal_size)
++{
++	u32 i = *pos, start, end;
++
++	for (;;) {
++		/* The third byte decides how far the search can go on. */
++		while (size - i >= 3 &&
++		       (data[i] || data[i + 1] || data[i + 2] != 1))
++			i += data[i + 2] > 1 ? 3 : 1;
++		if (size - i < 4)
++			return 0;
++		start = i + 3;
++
++		i = start;
++		while (size - i >= 3 &&
++		       (data[i] || data[i + 1] || data[i + 2] > 1))
++			i += data[i + 2] > 1 ? 3 : 1;
++		end = size - i >= 3 ? i : size;
++		i = end;
++		while (end > start && !data[end - 1])
++			end--;
++		if (end == start)
++			continue;
++
++		switch (data[start] & 0x1f) {
++		case NAL_SLICE:
++		case NAL_IDR:
++			*pos = start;
++			*nal_size = end - start;
++			return 1;
++		case NAL_PARTITION_A ... NAL_PARTITION_C:
++			return -EOPNOTSUPP;
++		}
++	}
++}
++
++/**
++ * vsp_h264_parse_slice() - Read a slice header
++ * @sps: active sequence parameter set
++ * @pps: active picture parameter set
++ * @nal: NAL unit, from its header on
++ * @size: bytes of the NAL unit
++ * @sl: result
++ *
++ * Return: 0, -EINVAL for a damaged header, -EOPNOTSUPP for a slice or stream
++ * that no driver for this decoder can use.
++ */
++int vsp_h264_parse_slice(const struct v4l2_ctrl_h264_sps *sps,
++			 const struct v4l2_ctrl_h264_pps *pps,
++			 const u8 *nal, u32 size, struct vsp_h264_slice *sl)
++{
++	struct vsp_bits b = { .data = nal, .size = size };
++	unsigned int lists, max_refs;
++	bool weights;
++	u32 head;
++
++	memset(sl, 0, sizeof(*sl));
++	if (sps->log2_max_frame_num_minus4 > 12 ||
++	    sps->log2_max_pic_order_cnt_lsb_minus4 > 12 ||
++	    sps->pic_order_cnt_type > 2)
++		return -EINVAL;
++	/* The syntax for these is different and not handled below. */
++	if (FLAG(sps, SPS_FLAG_SEPARATE_COLOUR_PLANE) ||
++	    sps->chroma_format_idc != 1 || pps->num_slice_groups_minus1)
++		return -EOPNOTSUPP;
++
++	head = get_bits(&b, 8);
++	sl->nal_ref_idc = head >> 5 & 3;
++	sl->nal_type = head & 0x1f;
++	if (b.bad || head & 0x80 ||
++	    (sl->nal_type != NAL_SLICE && sl->nal_type != NAL_IDR))
++		return -EINVAL;
++
++	/* 139264 macroblocks: the largest picture of any level */
++	sl->first_mb = get_ue_max(&b, 139264 - 1);
++	sl->type = get_ue_max(&b, 9) % 5;
++	if (sl->type == V4L2_H264_SLICE_TYPE_SP ||
++	    sl->type == V4L2_H264_SLICE_TYPE_SI)
++		return -EOPNOTSUPP;
++	if (sl->nal_type == NAL_IDR && sl->type != V4L2_H264_SLICE_TYPE_I)
++		return -EINVAL;
++	sl->pps_id = get_ue_max(&b, 255);
++	sl->frame_num = get_bits(&b, sps->log2_max_frame_num_minus4 + 4);
++	if (!FLAG(sps, SPS_FLAG_FRAME_MBS_ONLY)) {
++		sl->field_pic = get_bit(&b);
++		if (sl->field_pic)
++			sl->bottom_field = get_bit(&b);
++	}
++	if (sl->nal_type == NAL_IDR)
++		sl->idr_pic_id = get_ue_max(&b, 65535);
++
++	if (!sps->pic_order_cnt_type) {
++		sl->pic_order_cnt_lsb =
++			get_bits(&b, sps->log2_max_pic_order_cnt_lsb_minus4 + 4);
++		if (FLAG(pps, PPS_FLAG_BOTTOM_FIELD_PIC_ORDER_IN_FRAME_PRESENT) &&
++		    !sl->field_pic)
++			sl->delta_pic_order_cnt_bottom = get_se(&b);
++	} else if (sps->pic_order_cnt_type == 1 &&
++		   !FLAG(sps, SPS_FLAG_DELTA_PIC_ORDER_ALWAYS_ZERO)) {
++		sl->delta_pic_order_cnt[0] = get_se(&b);
++		if (FLAG(pps, PPS_FLAG_BOTTOM_FIELD_PIC_ORDER_IN_FRAME_PRESENT) &&
++		    !sl->field_pic)
++			sl->delta_pic_order_cnt[1] = get_se(&b);
++	}
++	if (FLAG(pps, PPS_FLAG_REDUNDANT_PIC_CNT_PRESENT))
++		sl->redundant_pic_cnt = get_ue_max(&b, 127);
++
++	lists = sl->type == V4L2_H264_SLICE_TYPE_B ? 2 :
++		sl->type == V4L2_H264_SLICE_TYPE_P ? 1 : 0;
++	if (lists == 2)
++		sl->direct_spatial = get_bit(&b);
++	if (lists) {
++		max_refs = sl->field_pic ? 2 * VSP_H264_MAX_REFS : VSP_H264_MAX_REFS;
++		sl->num_ref_idx[0] = min(pps->num_ref_idx_l0_default_active_minus1, 254) + 1;
++		if (lists == 2)
++			sl->num_ref_idx[1] =
++				min(pps->num_ref_idx_l1_default_active_minus1, 254) + 1;
++		if (get_bit(&b)) {
++			sl->num_ref_idx[0] = get_ue_max(&b, max_refs - 1) + 1;
++			if (lists == 2)
++				sl->num_ref_idx[1] = get_ue_max(&b, max_refs - 1) + 1;
++		}
++		if (sl->num_ref_idx[0] > max_refs || sl->num_ref_idx[1] > max_refs)
++			return -EINVAL;
++
++		get_ref_mods(&b, sl, 0);
++		if (lists == 2)
++			get_ref_mods(&b, sl, 1);
++	}
++
++	weights = lists == 2 ? pps->weighted_bipred_idc == 1 :
++		  lists && FLAG(pps, PPS_FLAG_WEIGHTED_PRED);
++	if (weights)
++		get_weights(&b, sl, lists);
++	if (sl->nal_ref_idc)
++		skip_marking(&b, sl->nal_type == NAL_IDR);
++	if (FLAG(pps, PPS_FLAG_ENTROPY_CODING_MODE) && lists)
++		sl->cabac_init_idc = get_ue_max(&b, 2);
++	/* The QP itself is checked with the PPS later. */
++	sl->qp_delta = get_se_range(&b, -87, 87);
++	if (FLAG(pps, PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT)) {
++		sl->deblocking_idc = get_ue_max(&b, 2);
++		if (sl->deblocking_idc != 1) {
++			sl->alpha_div2 = get_se_range(&b, -6, 6);
++			sl->beta_div2 = get_se_range(&b, -6, 6);
++		}
++	}
++	if (b.bad)
++		return -EINVAL;
++
++	sl->size = size;
++	sl->escapes = count_escapes(nal, size);
++	sl->header_bits = b.count;
++	sl->data = get_bits(&b, 32);
++	sl->data_bits = b.count - sl->header_bits;
++	/* There is always at least the stop bit. */
++	if (!sl->data_bits)
++		return -EINVAL;
++
++	return 0;
++}
++
++/**
++ * vsp_h264_parse_picture() - Read all slice headers of a picture
++ * @sps: active sequence parameter set
++ * @pps: active picture parameter set
++ * @data: the picture, Annex B
++ * @size: bytes in @data
++ * @slices: result
++ * @max_slices: entries in @slices
++ *
++ * The slices must come in order, and the first one must start the picture.
++ * Redundant slices are left out.
++ *
++ * Return: number of slices, or a negative error.
++ */
++int vsp_h264_parse_picture(const struct v4l2_ctrl_h264_sps *sps,
++			   const struct v4l2_ctrl_h264_pps *pps,
++			   const u8 *data, u32 size,
++			   struct vsp_h264_slice *slices, u32 max_slices)
++{
++	u32 pos = 0, n = 0, nal_size;
++	int ret;
++
++	for (;;) {
++		struct vsp_h264_slice *sl = &slices[n];
++
++		ret = vsp_h264_find_slice(data, size, &pos, &nal_size);
++		if (ret <= 0)
++			break;
++		if (n == max_slices)
++			return -EINVAL;
++		ret = vsp_h264_parse_slice(sps, pps, data + pos, nal_size, sl);
++		if (ret)
++			return ret;
++		sl->offset = pos;
++		pos += nal_size;
++		if (sl->redundant_pic_cnt)
++			continue;
++		if (n ? sl->first_mb <= sl[-1].first_mb : sl->first_mb)
++			return -EINVAL;
++		/* There is only one PPS for the whole picture. */
++		if (n && sl->pps_id != sl[-1].pps_id)
++			return -EOPNOTSUPP;
++		n++;
++	}
++	if (ret)
++		return ret;
++
++	return n ?: -EINVAL;
++}
++
++static u8 find_ref(const struct v4l2_h264_reflist_builder *b,
++		   const struct v4l2_h264_reference *refs, bool longterm, s64 num)
++{
++	unsigned int i;
++
++	for (i = 0; i < b->num_valid; i++) {
++		u8 idx = refs[i].index;
++
++		if (b->refs[idx].longterm == longterm &&
++		    b->refs[idx].frame_num == num)
++			return idx;
++	}
++
++	return VSP_H264_NO_REF;
++}
++
++static void modify_list(const struct v4l2_h264_reflist_builder *b,
++			const struct v4l2_h264_reference *refs, s64 max_num,
++			u16 frame_num, const struct vsp_h264_slice *sl,
++			unsigned int nr, u8 list[VSP_H264_MAX_REFS])
++{
++	unsigned int n = min(sl->num_ref_idx[nr], VSP_H264_MAX_REFS);
++	/* One more than the list, as in the specification */
++	u8 tmp[VSP_H264_MAX_REFS + 1];
++	s64 pred = frame_num;
++	unsigned int i, from, to;
++
++	memset(tmp, VSP_H264_NO_REF, sizeof(tmp));
++	for (i = 0; i < n && i < b->num_valid; i++)
++		tmp[i] = refs[i].index;
++
++	for (i = 0; i < n && i < sl->num_ref_mods[nr]; i++) {
++		const struct vsp_h264_ref_mod *mod = &sl->ref_mods[nr][i];
++		u8 ref;
++
++		if (mod->idc == 2) {
++			ref = find_ref(b, refs, true, mod->val);
++		} else if ((s64)mod->val + 1 > max_num) {
++			ref = VSP_H264_NO_REF;
++		} else {
++			/* Modulo max_num, then negative for older pictures */
++			if (mod->idc == 0)
++				pred -= (s64)mod->val + 1;
++			else
++				pred += (s64)mod->val + 1;
++			if (pred < 0)
++				pred += max_num;
++			else if (pred >= max_num)
++				pred -= max_num;
++			ref = find_ref(b, refs, false,
++				       pred > frame_num ? pred - max_num : pred);
++		}
++
++		memmove(&tmp[i + 1], &tmp[i], n - i);
++		tmp[i] = ref;
++		if (ref == VSP_H264_NO_REF)
++			continue;
++		for (from = to = i + 1; from <= n; from++) {
++			if (tmp[from] != ref)
++				tmp[to++] = tmp[from];
++		}
++	}
++
++	memcpy(list, tmp, n);
++}
++
++/**
++ * vsp_h264_ref_lists() - Build the reference lists of a slice of a frame
++ * @b: list builder, set up for the picture
++ * @sps: active sequence parameter set
++ * @frame_num: frame_num of the picture
++ * @sl: the slice
++ * @lists: indexes into the DPB, or VSP_H264_NO_REF
++ */
++void vsp_h264_ref_lists(const struct v4l2_h264_reflist_builder *b,
++			const struct v4l2_ctrl_h264_sps *sps, u16 frame_num,
++			const struct vsp_h264_slice *sl,
++			u8 lists[2][VSP_H264_MAX_REFS])
++{
++	const s64 max_num = BIT(sps->log2_max_frame_num_minus4 + 4);
++	struct v4l2_h264_reference refs[2][V4L2_H264_REF_LIST_LEN];
++
++	memset(lists, VSP_H264_NO_REF, 2 * VSP_H264_MAX_REFS);
++	switch (sl->type) {
++	case V4L2_H264_SLICE_TYPE_P:
++		v4l2_h264_build_p_ref_list(b, refs[0]);
++		modify_list(b, refs[0], max_num, frame_num, sl, 0, lists[0]);
++		break;
++	case V4L2_H264_SLICE_TYPE_B:
++		v4l2_h264_build_b_ref_lists(b, refs[0], refs[1]);
++		modify_list(b, refs[0], max_num, frame_num, sl, 0, lists[0]);
++		modify_list(b, refs[1], max_num, frame_num, sl, 1, lists[1]);
++		break;
++	}
++}
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.h b/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.h
+new file mode 100644
+index 0000000..2d3c96a
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-h264-parse.h
+@@ -0,0 +1,97 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * H.264 slice headers for the decoder of the Unisoc VSP.
++ *
++ * VA-API clients hand over whole pictures without the values of the slice
++ * headers, so the driver reads them itself. The bitstream comes from web
++ * pages: nothing in it is trusted.
++ */
++
++#ifndef SPRD_VSP_H264_PARSE_H
++#define SPRD_VSP_H264_PARSE_H
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-h264.h>
++
++/* Frames only. Fields could have twice as many. */
++#define VSP_H264_MAX_REFS	16
++/* In a reference list: a picture that does not exist */
++#define VSP_H264_NO_REF		0xff
++
++struct vsp_h264_ref_mod {
++	u8 idc;
++	u32 val;
++};
++
++/* For Y, Cb, and Cr. A weight can be 128, an offset cannot. */
++struct vsp_h264_weight {
++	s16 weight[3];
++	s8 offset[3];
++};
++
++/**
++ * struct vsp_h264_slice - one slice of a picture
++ * @offset: position of the NAL unit header in the picture
++ * @size: bytes of the NAL unit, without start code and trailing zeros
++ * @escapes: emulation prevention bytes in @size
++ * @header_bits: NAL unit header and slice header, without the emulation
++ *		 prevention bytes
++ * @data: the first 32 bits after the header
++ * @data_bits: how many bits of @data belong to the NAL unit
++ * @num_ref_mods: entries in @ref_mods, for each list
++ * @has_weights: the slice has a table of weights
++ * @weights: that table, for each list. With @has_weights, all entries up to
++ *	     num_ref_idx are valid.
++ */
++struct vsp_h264_slice {
++	u32 offset;
++	u32 size;
++	u32 escapes;
++	u32 header_bits;
++	u32 data;
++	u32 data_bits;
++
++	u32 first_mb;
++	u32 idr_pic_id;
++	u32 pic_order_cnt_lsb;
++	s32 delta_pic_order_cnt_bottom;
++	s32 delta_pic_order_cnt[2];
++	u16 frame_num;
++	u8 nal_ref_idc;
++	u8 nal_type;
++	u8 type;
++	u8 pps_id;
++	u8 redundant_pic_cnt;
++	u8 num_ref_idx[2];
++	u8 cabac_init_idc;
++	u8 deblocking_idc;
++	s8 alpha_div2;
++	s8 beta_div2;
++	s8 qp_delta;
++	bool field_pic;
++	bool bottom_field;
++	bool direct_spatial;
++
++	bool has_weights;
++	u8 luma_denom;
++	u8 chroma_denom;
++
++	u8 num_ref_mods[2];
++	struct vsp_h264_ref_mod ref_mods[2][2 * VSP_H264_MAX_REFS];
++	struct vsp_h264_weight weights[2][2 * VSP_H264_MAX_REFS];
++};
++
++int vsp_h264_find_slice(const u8 *data, u32 size, u32 *pos, u32 *nal_size);
++int vsp_h264_parse_slice(const struct v4l2_ctrl_h264_sps *sps,
++			 const struct v4l2_ctrl_h264_pps *pps,
++			 const u8 *nal, u32 size, struct vsp_h264_slice *sl);
++int vsp_h264_parse_picture(const struct v4l2_ctrl_h264_sps *sps,
++			   const struct v4l2_ctrl_h264_pps *pps,
++			   const u8 *data, u32 size,
++			   struct vsp_h264_slice *slices, u32 max_slices);
++void vsp_h264_ref_lists(const struct v4l2_h264_reflist_builder *b,
++			const struct v4l2_ctrl_h264_sps *sps, u16 frame_num,
++			const struct vsp_h264_slice *sl,
++			u8 lists[2][VSP_H264_MAX_REFS]);
++
++#endif
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-h264.c b/drivers/media/platform/sprd/vsp/sprd-vsp-h264.c
+new file mode 100644
+index 0000000..3631bc7
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-h264.c
+@@ -0,0 +1,864 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Unisoc VSP video decoder: H.264 with 8 bits, 4:2:0, without fields
++ *
++ * The register values for Baseline, their order, the use of the bitstream
++ * reader, and the computed table of the codes are taken from the driver
++ * sprd-vsp-dec.c for the UMS9230 in the Xiaomi Redmi A5:
++ *   Author: EberhartLeberhart
++ *   <EberhartLeberhart@users.noreply.github.com>
++ *   commit d27cb428dd80, GPL-2.0
++ * That driver decodes single slices with parsed headers. Here the driver gets
++ * whole pictures and reads the slice headers itself.
++ *
++ * What the other profiles need comes from the specification and from the
++ * meaning of registers marked with [A] in sprd-vsp-regs.h.
++ */
++
++#include <linux/iopoll.h>
++#include <linux/jiffies.h>
++#include <linux/unaligned.h>
++#include <media/v4l2-h264.h>
++#include <media/videobuf2-dma-contig.h>
++
++#include "sprd-vsp.h"
++
++/* All slices of a picture together. One of 1080p took 28 ms at most. */
++#define VSP_PICTURE_MS		300
++
++static const u32 vsp_features = VSP_FEATS_TESTED;
++
++/* Can the driver do all of this? */
++bool vsp_has(u32 feats)
++{
++	return (READ_ONCE(vsp_features) & feats) == feats;
++}
++
++/*
++ * coeff_token, H.264 Table 9-5: for each range of nC and each TotalCoeff the
++ * codes for 0 to 3 TrailingOnes
++ */
++static const char *const coeff_token[3][17][4] = {
++	{	/* 0 <= nC < 2 */
++		{ "1", "", "", "" },
++		{ "000101", "01", "", "" },
++		{ "00000111", "000100", "001", "" },
++		{ "000000111", "00000110", "0000101", "00011" },
++		{ "0000000111", "000000110", "00000101", "000011" },
++		{ "00000000111", "0000000110", "000000101", "0000100" },
++		{ "0000000001111", "00000000110", "0000000101", "00000100" },
++		{ "0000000001011", "0000000001110", "00000000101", "000000100" },
++		{ "0000000001000", "0000000001010", "0000000001101", "0000000100" },
++		{ "00000000001111", "00000000001110", "0000000001001", "00000000100" },
++		{ "00000000001011", "00000000001010", "00000000001101", "0000000001100" },
++		{ "000000000001111", "000000000001110", "00000000001001", "00000000001100" },
++		{ "000000000001011", "000000000001010", "000000000001101", "00000000001000" },
++		{ "0000000000001111", "000000000000001", "000000000001001", "000000000001100" },
++		{ "0000000000001011", "0000000000001110", "0000000000001101", "000000000001000" },
++		{ "0000000000000111", "0000000000001010", "0000000000001001", "0000000000001100" },
++		{ "0000000000000100", "0000000000000110", "0000000000000101", "0000000000001000" },
++	}, {	/* 2 <= nC < 4 */
++		{ "11", "", "", "" },
++		{ "001011", "10", "", "" },
++		{ "000111", "00111", "011", "" },
++		{ "0000111", "001010", "001001", "0101" },
++		{ "00000111", "000110", "000101", "0100" },
++		{ "00000100", "0000110", "0000101", "00110" },
++		{ "000000111", "00000110", "00000101", "001000" },
++		{ "00000001111", "000000110", "000000101", "000100" },
++		{ "00000001011", "00000001110", "00000001101", "0000100" },
++		{ "000000001111", "00000001010", "00000001001", "000000100" },
++		{ "000000001011", "000000001110", "000000001101", "00000001100" },
++		{ "000000001000", "000000001010", "000000001001", "00000001000" },
++		{ "0000000001111", "0000000001110", "0000000001101", "000000001100" },
++		{ "0000000001011", "0000000001010", "0000000001001", "0000000001100" },
++		{ "0000000000111", "00000000001011", "0000000000110", "0000000001000" },
++		{ "00000000001001", "00000000001000", "00000000001010", "0000000000001" },
++		{ "00000000000111", "00000000000110", "00000000000101", "00000000000100" },
++	}, {	/* 4 <= nC < 8 */
++		{ "1111", "", "", "" },
++		{ "001111", "1110", "", "" },
++		{ "001011", "01111", "1101", "" },
++		{ "001000", "01100", "01110", "1100" },
++		{ "0001111", "01010", "01011", "1011" },
++		{ "0001011", "01000", "01001", "1010" },
++		{ "0001001", "001110", "001101", "1001" },
++		{ "0001000", "001010", "001001", "1000" },
++		{ "00001111", "0001110", "0001101", "01101" },
++		{ "00001011", "00001110", "0001010", "001100" },
++		{ "000001111", "00001010", "00001101", "0001100" },
++		{ "000001011", "000001110", "00001001", "00001100" },
++		{ "000001000", "000001010", "000001101", "00001000" },
++		{ "0000001101", "000000111", "000001001", "000001100" },
++		{ "0000001001", "0000001100", "0000001011", "0000001010" },
++		{ "0000000101", "0000001000", "0000000111", "0000000110" },
++		{ "0000000001", "0000000100", "0000000011", "0000000010" },
++	},
++};
++
++/*
++ * One of the code tables for the hardware. All codes with the same number of
++ * leading zeros form a group. The hardware reads as many bits behind the
++ * first 1 as the longest code of the group has, so shorter codes take several
++ * entries. A group starts at a multiple of its size. An entry is
++ * TrailingOnes << 6 | TotalCoeff.
++ */
++static void vsp_h264_vlc_table(const char *const codes[17][4], u32 *table,
++			       unsigned int shift)
++{
++	unsigned int zeros, total, ones, pos = 0;
++
++	for (zeros = 0; zeros < 16; zeros++) {
++		int bits = -1;
++
++		for (total = 0; total < 17; total++) {
++			for (ones = 0; ones < 4; ones++) {
++				const char *code = codes[total][ones];
++
++				if (*code && strspn(code, "0") == zeros)
++					bits = max_t(int, bits, strlen(code) - zeros - 1);
++			}
++		}
++		if (bits < 0)
++			continue;
++
++		pos = ALIGN(pos, BIT(bits));
++		if (WARN_ON(pos + BIT(bits) > VSP_COEFF_TOKEN_NUM))
++			return;
++		for (total = 0; total < 17; total++) {
++			for (ones = 0; ones < 4; ones++) {
++				const char *code = codes[total][ones];
++				unsigned int i, len, val = 0;
++
++				if (!*code || strspn(code, "0") != zeros)
++					continue;
++				len = strlen(code) - zeros - 1;
++				for (i = 0; i < len; i++)
++					val = val << 1 | (code[zeros + 1 + i] == '1');
++				val <<= bits - len;
++				for (i = 0; i < BIT(bits - len); i++)
++					table[pos + val + i] |= (ones << 6 | total) << shift;
++			}
++		}
++		pos += BIT(bits);
++	}
++}
++
++/* Computed from the specification: this is not the table of the vendor. */
++void vsp_h264_init_coeff_token(u32 *table)
++{
++	unsigned int total, ones;
++
++	memset(table, 0, VSP_COEFF_TOKEN_NUM * sizeof(*table));
++	/* 8 <= nC: codes of 6 bits */
++	for (total = 1; total <= 16; total++) {
++		for (ones = 0; ones <= min(total, 3); ones++)
++			table[(total - 1) * 4 + ones] = ones << 6 | total;
++	}
++	vsp_h264_vlc_table(coeff_token[2], table, 8);
++	vsp_h264_vlc_table(coeff_token[1], table, 16);
++	vsp_h264_vlc_table(coeff_token[0], table, 24);
++}
++
++/* What this driver cannot decode. Also used when a client sets a control. */
++int vsp_h264_check(const struct v4l2_ctrl_h264_sps *sps,
++		   const struct v4l2_ctrl_h264_pps *pps)
++{
++	if (sps) {
++		u32 width = sps->pic_width_in_mbs_minus1 + 1;
++		u32 height = sps->pic_height_in_map_units_minus1 + 1;
++
++		if (sps->chroma_format_idc != 1 || sps->bit_depth_luma_minus8 ||
++		    sps->bit_depth_chroma_minus8 ||
++		    !(sps->flags & V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY) ||
++		    sps->flags & (V4L2_H264_SPS_FLAG_SEPARATE_COLOUR_PLANE |
++				  V4L2_H264_SPS_FLAG_QPPRIME_Y_ZERO_TRANSFORM_BYPASS) ||
++		    width > VSP_MAX_WIDTH / 16 || width * height > VSP_MAX_MBS ||
++		    height > (vsp_has(VSP_FEAT_PORTRAIT) ? VSP_MAX_WIDTH :
++							   VSP_MAX_HEIGHT) / 16)
++			return -EINVAL;
++	}
++	if (pps) {
++		if (pps->num_slice_groups_minus1 || pps->weighted_bipred_idc > 2 ||
++		    abs(pps->chroma_qp_index_offset) > 12 ||
++		    abs(pps->second_chroma_qp_index_offset) > 12)
++			return -EINVAL;
++		if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE &&
++		    !vsp_has(VSP_FEAT_CABAC))
++			return -EINVAL;
++		if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE &&
++		    !vsp_has(VSP_FEAT_TRANSFORM_8X8))
++			return -EINVAL;
++		if (pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED &&
++		    !vsp_has(VSP_FEAT_WEIGHTED_P))
++			return -EINVAL;
++		if (pps->flags & V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED &&
++		    !vsp_has(VSP_FEAT_INTRA))
++			return -EINVAL;
++		/* Clients can leave it at 0 for Baseline. */
++		if (pps->second_chroma_qp_index_offset &&
++		    pps->second_chroma_qp_index_offset != pps->chroma_qp_index_offset &&
++		    !vsp_has(VSP_FEAT_CHROMA_QP))
++			return -EINVAL;
++	}
++
++	return 0;
++}
++
++static bool vsp_h264_is_flat(const struct v4l2_ctrl_h264_scaling_matrix *m)
++{
++	/* Only the first two lists of 8x8 are for 4:2:0. */
++	return !memchr_inv(m->scaling_list_4x4, 16, sizeof(m->scaling_list_4x4)) &&
++	       !memchr_inv(m->scaling_list_8x8, 16, 2 * sizeof(m->scaling_list_8x8[0]));
++}
++
++/* Only High and the profiles above it can have another offset for Cr. */
++static int vsp_h264_cr_offset(const struct vsp_h264_job *job)
++{
++	return job->sps.profile_idc < 100 ? job->pps.chroma_qp_index_offset :
++					    job->pps.second_chroma_qp_index_offset;
++}
++
++/* The features that the stream needs, apart from single slices */
++static u32 vsp_h264_stream_features(const struct vsp_h264_job *job)
++{
++	const struct v4l2_ctrl_h264_pps *pps = &job->pps;
++	u32 feats = 0;
++	unsigned int i;
++
++	/* These need a bit that says so. */
++	if (job->sps.profile_idc != 66)
++		feats |= VSP_FEAT_MAIN;
++	if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE)
++		feats |= VSP_FEAT_CABAC;
++	if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE)
++		feats |= VSP_FEAT_TRANSFORM_8X8;
++	if (pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED)
++		feats |= VSP_FEAT_WEIGHTED_P;
++	if (pps->flags & V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED)
++		feats |= VSP_FEAT_INTRA;
++	if (vsp_h264_cr_offset(job) != pps->chroma_qp_index_offset)
++		feats |= VSP_FEAT_CHROMA_QP;
++	if (job->scaling)
++		feats |= VSP_FEAT_SCALING;
++	for (i = 0; i < V4L2_H264_NUM_DPB_ENTRIES; i++) {
++		if (job->dec.dpb[i].flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE &&
++		    job->dec.dpb[i].flags & V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM)
++			feats |= VSP_FEAT_LONG_TERM;
++	}
++
++	return feats;
++}
++
++static u32 vsp_h264_slice_features(const struct vsp_h264_job *job,
++				   const struct vsp_h264_slice *sl)
++{
++	u32 feats = 0;
++
++	if (max(sl->num_ref_idx[0], sl->num_ref_idx[1]) > 8)
++		feats |= VSP_FEAT_REFS;
++	if (sl->type == V4L2_H264_SLICE_TYPE_B) {
++		feats |= sl->direct_spatial ? VSP_FEAT_B_SPATIAL : VSP_FEAT_B_TEMPORAL;
++		if (job->pps.weighted_bipred_idc)
++			feats |= job->pps.weighted_bipred_idc == 1 ?
++				 VSP_FEAT_WEIGHTED_B : VSP_FEAT_IMPLICIT;
++		if (!(job->sps.flags & V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE))
++			feats |= VSP_FEAT_DIRECT_4X4;
++	}
++	if (sl->deblocking_idc == 2 && job->num_slices > 1)
++		feats |= VSP_FEAT_DEBLOCK_2;
++	/* The hardware decodes such slices wrong, on the UMS9230. */
++	if (sl->first_mb % (job->sps.pic_width_in_mbs_minus1 + 1))
++		feats |= VSP_FEAT_MIDROW;
++
++	return feats;
++}
++
++static int vsp_h264_check_slices(const struct vsp_h264_job *job)
++{
++	u32 mbs = (job->sps.pic_width_in_mbs_minus1 + 1) *
++		  (job->sps.pic_height_in_map_units_minus1 + 1);
++	unsigned int i;
++
++	for (i = 0; i < job->num_slices; i++) {
++		const struct vsp_h264_slice *sl = &job->slices[i];
++		int qp = 26 + job->pps.pic_init_qp_minus26 + sl->qp_delta;
++
++		if (sl->first_mb >= mbs || qp < 0 || qp > 51)
++			return -EINVAL;
++		if (!vsp_has(vsp_h264_slice_features(job, sl)))
++			return -EOPNOTSUPP;
++	}
++
++	return 0;
++}
++
++/* Copies, because a client can change its controls at any time. */
++static void vsp_h264_copy_ctrls(struct vsp_ctx *ctx)
++{
++	struct vsp_h264_job *job = ctx->h264;
++	struct v4l2_ctrl *sps, *pps, *matrix, *dec;
++
++	/* This takes the lock of the controls, so it comes first. */
++	sps = v4l2_ctrl_find(&ctx->hdl, V4L2_CID_STATELESS_H264_SPS);
++	pps = v4l2_ctrl_find(&ctx->hdl, V4L2_CID_STATELESS_H264_PPS);
++	matrix = v4l2_ctrl_find(&ctx->hdl, V4L2_CID_STATELESS_H264_SCALING_MATRIX);
++	dec = v4l2_ctrl_find(&ctx->hdl, V4L2_CID_STATELESS_H264_DECODE_PARAMS);
++
++	mutex_lock(ctx->hdl.lock);
++	job->sps = *sps->p_cur.p_h264_sps;
++	job->pps = *pps->p_cur.p_h264_pps;
++	job->matrix = *matrix->p_cur.p_h264_scaling_matrix;
++	job->dec = *dec->p_cur.p_h264_decode_params;
++	mutex_unlock(ctx->hdl.lock);
++}
++
++/**
++ * vsp_h264_prepare() - Everything for a job that needs no hardware
++ * @ctx: the context, with the controls of the job set
++ * @src: the picture
++ *
++ * Checks the controls, parses the slice headers, and copies the slices for
++ * the hardware.
++ */
++int vsp_h264_prepare(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *src)
++{
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++	struct vsp_h264_job *job = ctx->h264;
++	u32 size = vb2_get_plane_payload(&src->vb2_buf, 0);
++	const u8 *data = vb2_plane_vaddr(&src->vb2_buf, 0);
++	unsigned int i;
++	u32 pos = 0;
++	int ret;
++
++	vsp_h264_copy_ctrls(ctx);
++	ret = vsp_h264_check(&job->sps, &job->pps);
++	if (ret)
++		return ret;
++	job->scaling = job->pps.flags & V4L2_H264_PPS_FLAG_SCALING_MATRIX_PRESENT &&
++		       !vsp_h264_is_flat(&job->matrix);
++	if (!vsp_has(vsp_h264_stream_features(job)))
++		return -EOPNOTSUPP;
++	if (job->dec.flags & V4L2_H264_DECODE_PARAM_FLAG_FIELD_PIC)
++		return -EOPNOTSUPP;
++	/* The buffers have the size of the format, so this must match. */
++	if ((job->sps.pic_width_in_mbs_minus1 + 1) * 16 != pix->width ||
++	    (job->sps.pic_height_in_map_units_minus1 + 1) * 16 != pix->height)
++		return -EINVAL;
++	if (pix->plane_fmt[0].bytesperline != pix->width && !vsp_has(VSP_FEAT_STRIDE))
++		return -EOPNOTSUPP;
++
++	if (!data || !size || size > ctx->stream_size)
++		return -EINVAL;
++	/* The buffer is not cached, and the client can still write to it. */
++	memcpy(ctx->stream, data, size);
++	ret = vsp_h264_parse_picture(&job->sps, &job->pps, ctx->stream, size,
++				     job->slices, ARRAY_SIZE(job->slices));
++	if (ret < 0)
++		return ret;
++	job->num_slices = ret;
++	ret = vsp_h264_check_slices(job);
++	if (ret)
++		return ret;
++
++	/*
++	 * The length register counts from the end of a start code of three
++	 * bytes, so all slices get one. The start code behind the slice ends
++	 * the search of the hardware, the zeros are for its read-ahead.
++	 */
++	for (i = 0; i < job->num_slices; i++) {
++		const struct vsp_h264_slice *sl = &job->slices[i];
++		u8 *to = ctx->staging.cpu + pos;
++		u32 len = VSP_STAGED_SIZE(sl->size);
++
++		if (len > ctx->staging.size - pos)
++			return -EINVAL;
++		memcpy(to, "\0\0\1", 3);
++		memcpy(to + 3, ctx->stream + sl->offset, sl->size);
++		memcpy(to + 3 + sl->size, "\0\0\0\1", 4);
++		memset(to + 7 + sl->size, 0, len - 7 - sl->size);
++		job->staged[i] = pos;
++		pos += len;
++	}
++
++	v4l2_h264_init_reflist_builder(&job->refs, &job->dec, &job->sps, job->dec.dpb);
++
++	return 0;
++}
++
++struct vsp_h264_ref {
++	dma_addr_t dma;
++	dma_addr_t mb_info;
++	u32 nr;
++	s32 poc;
++	bool longterm;
++};
++
++/* Always gives memory that belongs to the client. */
++static void vsp_h264_get_ref(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *dst,
++			     u8 idx, struct vsp_h264_ref *ref)
++{
++	const struct v4l2_ctrl_h264_decode_params *dec = &ctx->h264->dec;
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++	struct vb2_queue *vq = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
++	const struct v4l2_h264_dpb_entry *dpb;
++	struct vb2_buffer *vb;
++	struct vsp_buf *buf;
++
++	lockdep_assert_held(&ctx->vsp->hw_lock);
++
++	ref->dma = ctx->blank.dma;
++	ref->mb_info = ctx->blank_mb_info.dma;
++	ref->nr = VSP_BLANK_NR;
++	ref->poc = 0;
++	ref->longterm = false;
++	if (idx >= V4L2_H264_NUM_DPB_ENTRIES)
++		return;
++
++	dpb = &dec->dpb[idx];
++	ref->poc = min(dpb->top_field_order_cnt, dpb->bottom_field_order_cnt);
++	ref->longterm = dpb->flags & V4L2_H264_DPB_ENTRY_FLAG_LONG_TERM;
++	/* Missing references are normal after a seek. */
++	vb = vb2_find_buffer(vq, dpb->reference_ts);
++	if (!vb || vb == &dst->vb2_buf || vb->index >= VSP_MAX_PICTURES)
++		return;
++	buf = to_vsp_buf(vb);
++	if (!buf->dma || buf->size < pix->plane_fmt[0].sizeimage ||
++	    buf->mb_info.size < ctx->blank_mb_info.size)
++		return;
++
++	ref->dma = buf->dma;
++	ref->mb_info = buf->mb_info.dma;
++	ref->nr = vb->index;
++}
++
++static int vsp_bsm_wait_idle(struct vsp_dev *vsp)
++{
++	u32 val;
++
++	return read_poll_timeout(vsp_read, val, !(val & VSP_BSM_STATUS_BUSY),
++				 10, 10000, false, vsp, VSP_BSM_STATUS);
++}
++
++static int vsp_bsm_wait_ready(struct vsp_dev *vsp)
++{
++	u32 val;
++
++	return read_poll_timeout(vsp_read, val, val & VSP_BSM_READY_ON,
++				 10, 10000, false, vsp, VSP_BSM_READY);
++}
++
++static int vsp_bsm_start(struct vsp_ctx *ctx, u32 pos, u32 mode)
++{
++	struct vsp_dev *vsp = ctx->vsp;
++	dma_addr_t dma = ctx->staging.dma + pos;
++	int ret;
++
++	ret = vsp_bsm_wait_idle(vsp);
++	if (ret)
++		return ret;
++	vsp_write_addr(vsp, VSP_BSM_ADDR, dma, ctx->staging.size - pos);
++	if (vsp->stopped)
++		return -EIO;
++	vsp_write(vsp, VSP_BSM_CMD, VSP_BSM_CMD_INIT);
++	vsp_write(vsp, VSP_BSM_START, mode | (dma & 0xf));
++	vsp_write(vsp, VSP_BSM_SIZE, VSP_BSM_SIZE_ON | (ctx->staging.size - pos));
++
++	return 0;
++}
++
++static int vsp_bsm_search(struct vsp_ctx *ctx, u32 pos)
++{
++	struct vsp_dev *vsp = ctx->vsp;
++	u32 val;
++	int ret;
++
++	ret = vsp_bsm_start(ctx, pos, VSP_BSM_START_SEARCH);
++	if (ret)
++		return ret;
++	ret = read_poll_timeout(vsp_read, val, val & VSP_BSM_SEARCH_FOUND,
++				10, 50000, false, vsp, VSP_BSM_SEARCH);
++	if (ret)
++		return ret;
++	ret = vsp_bsm_wait_idle(vsp);
++	if (ret)
++		return ret;
++	vsp_write(vsp, VSP_BSM_START, 0);
++
++	return vsp_bsm_wait_idle(vsp);
++}
++
++/* Set the bitstream reader to the first bit of the slice data. */
++static int vsp_h264_seek(struct vsp_ctx *ctx, const struct vsp_h264_slice *sl,
++			 u32 pos)
++{
++	struct vsp_dev *vsp = ctx->vsp;
++	u32 left, bits, got, want;
++	int ret;
++
++	/* First the start code before the slice, then the one behind it */
++	ret = vsp_bsm_search(ctx, pos) ?: vsp_bsm_search(ctx, pos + 3) ?:
++	      vsp_bsm_start(ctx, pos + 3, VSP_BSM_START_READ) ?:
++	      vsp_bsm_wait_ready(vsp);
++	if (ret)
++		return ret;
++
++	for (left = sl->header_bits; left; left -= bits) {
++		bits = min(left, 32);
++		vsp_write(vsp, VSP_BSM_CMD, FIELD_PREP(VSP_BSM_CMD_BITS, bits) |
++					    VSP_BSM_CMD_CONSUME);
++		ret = vsp_bsm_wait_ready(vsp);
++		if (ret)
++			return ret;
++	}
++
++	/* Hardware and parser must agree where the slice data starts. */
++	vsp_write(vsp, VSP_BSM_CMD, FIELD_PREP(VSP_BSM_CMD_BITS, 32));
++	got = vsp_read(vsp, VSP_BSM_WINDOW) >> (32 - sl->data_bits);
++	want = sl->data >> (32 - sl->data_bits);
++	if (got != want) {
++		dev_warn_ratelimited(vsp->dev, "slice data starts with %08x, not %08x\n",
++				     got, want);
++		return -EIO;
++	}
++
++	/* With CABAC, the hardware skips cabac_alignment_one_bit itself. */
++
++	return 0;
++}
++
++static void vsp_write_range(struct vsp_dev *vsp, u32 reg, u32 val, unsigned int num)
++{
++	while (num--) {
++		vsp_write(vsp, reg, val);
++		reg += 4;
++	}
++}
++
++/* Like the vendor when it opens the decoder: these keep random values. */
++static void vsp_h264_clear(struct vsp_dev *vsp)
++{
++	vsp_write(vsp, VSP_BUS_CFG, VSP_BUS_CFG_VAL);
++	vsp_write_range(vsp, VSP_WEIGHTS, 0, VSP_WEIGHTS_NUM);
++	vsp_write_range(vsp, VSP_LIST_BANK + VSP_WEIGHTS, 0, VSP_WEIGHTS_NUM);
++	vsp_write_range(vsp, VSP_SCALING_4X4_INTER, 0, 12);
++	vsp_write_range(vsp, VSP_SCALING_4X4_INTRA, 0, 12);
++	vsp_write_range(vsp, VSP_SCALING_8X8_INTER, 0, 16);
++	vsp_write_range(vsp, VSP_SCALING_8X8_INTRA, 0, 16);
++}
++
++static void vsp_write_bytes(struct vsp_dev *vsp, u32 reg, const u8 *val,
++			    unsigned int num)
++{
++	unsigned int i;
++
++	for (i = 0; i < num; i += 4)
++		vsp_write(vsp, reg + i, get_unaligned_le32(val + i));
++}
++
++static void vsp_h264_write_scaling(struct vsp_dev *vsp,
++				   const struct v4l2_ctrl_h264_scaling_matrix *m)
++{
++	/* V4L2 has intra before inter, and row after row like the hardware. */
++	vsp_write_bytes(vsp, VSP_SCALING_4X4_INTRA, m->scaling_list_4x4[0], 3 * 16);
++	vsp_write_bytes(vsp, VSP_SCALING_4X4_INTER, m->scaling_list_4x4[3], 3 * 16);
++	vsp_write_bytes(vsp, VSP_SCALING_8X8_INTRA, m->scaling_list_8x8[0], 64);
++	vsp_write_bytes(vsp, VSP_SCALING_8X8_INTER, m->scaling_list_8x8[1], 64);
++}
++
++static void vsp_h264_write_cabac(struct vsp_dev *vsp, const struct vsp_h264_slice *sl,
++				 int qp)
++{
++	u8 states[VSP_CABAC_NUM];
++	unsigned int i;
++
++	vsp_cabac_init(sl->type == V4L2_H264_SLICE_TYPE_I, sl->cabac_init_idc, qp,
++		       states);
++	for (i = 0; i < VSP_CABAC_NUM; i++)
++		vsp_write(vsp, VSP_CABAC(i), states[i]);
++}
++
++struct vsp_h264_list {
++	struct vsp_h264_ref ref[VSP_H264_MAX_REFS];
++	unsigned int num;	/* num_ref_idx, 0 without this list */
++	unsigned int len;	/* entries of the list before its modification */
++};
++
++/* 16 numbers of references in 3 registers, see VSP_REF_NR_L0() */
++static void vsp_h264_pack_numbers(const struct vsp_h264_list *list,
++				  u32 regs[VSP_REF_NR_REGS])
++{
++	unsigned int i;
++
++	memset(regs, 0, VSP_REF_NR_REGS * sizeof(*regs));
++	for (i = 0; i < VSP_H264_MAX_REFS; i++) {
++		u32 nr = i < list->num ? list->ref[i].nr : VSP_REF_NR_EMPTY;
++
++		if (i < VSP_REF_NR_REGS * VSP_REF_NR_PER_REG) {
++			regs[i / VSP_REF_NR_PER_REG] |= nr << (6 * (i % VSP_REF_NR_PER_REG));
++		} else {
++			regs[0] |= (nr & 3) << 30;
++			regs[1] |= (nr >> 2 & 3) << 30;
++			regs[2] |= (nr >> 4 & 3) << 30;
++		}
++	}
++}
++
++static void vsp_h264_write_refs(struct vsp_ctx *ctx,
++				const struct vsp_h264_list lists[2], u32 luma)
++{
++	/* An I slice has zeros in place of "no reference". */
++	u32 none = lists[0].num ? ~0 : 0;
++	u32 longterm = ~0, regs[VSP_REF_NR_REGS];
++	struct vsp_dev *vsp = ctx->vsp;
++	unsigned int l, i;
++
++	/* Every slot has an address: a damaged slice could use any of them. */
++	for (i = 0; i < VSP_REF_SLOTS; i++) {
++		const struct vsp_h264_list *list = &lists[i / VSP_REF_SLOTS_L1];
++		unsigned int entry = i % VSP_REF_SLOTS_L1;
++		dma_addr_t dma = ctx->blank.dma, mb = ctx->blank_mb_info.dma;
++
++		if (entry < list->num) {
++			dma = list->ref[entry].dma;
++			mb = list->ref[entry].mb_info;
++		}
++		vsp_write_addr(vsp, VSP_REF_Y(i), dma, luma);
++		vsp_write_addr(vsp, VSP_REF_UV(i), dma + luma, luma / 2);
++		vsp_write_addr(vsp, VSP_REF_MB(i), mb, ctx->blank_mb_info.size);
++	}
++
++	for (l = 0; l < 2; l++) {
++		vsp_h264_pack_numbers(&lists[l], regs);
++		for (i = 0; i < VSP_REF_NR_REGS; i++)
++			vsp_write(vsp, l ? VSP_REF_NR_L1(i) : VSP_REF_NR_L0(i),
++				  none & regs[i]);
++	}
++	/* Entries 16 to 31 */
++	vsp_write(vsp, VSP_REF_NR_L0_HIGH0, none);
++	vsp_write_range(vsp, VSP_REF_NR_L0_HIGH(1), none, 2);
++	vsp_write_range(vsp, VSP_REF_NR_L1_HIGH(0), none, 3);
++
++	for (l = 0; l < 2; l++) {
++		for (i = 0; i < VSP_H264_MAX_REFS; i++) {
++			const struct vsp_h264_ref *ref = &lists[l].ref[i];
++			bool used = i < lists[l].num;
++
++			vsp_write(vsp, VSP_LIST_POC(l, i), used ? ref->poc : 0);
++			vsp_write(vsp, VSP_LIST_BANK + VSP_LIST_POC(l, i), 0);
++			if (used && !ref->longterm)
++				longterm &= ~BIT(16 * l + i);
++		}
++	}
++	vsp_write(vsp, VSP_LIST_LONG, longterm);
++	vsp_write(vsp, VSP_LIST_BANK + VSP_LIST_LONG, ~0);
++}
++
++static void vsp_h264_write_weights(struct vsp_dev *vsp, const struct vsp_h264_slice *sl,
++				   bool implicit)
++{
++	u32 denom = 0;
++	unsigned int l, i;
++
++	if (sl->has_weights)
++		denom = FIELD_PREP(VSP_WEIGHT_DENOM_LUMA, sl->luma_denom) |
++			FIELD_PREP(VSP_WEIGHT_DENOM_CHROMA, sl->chroma_denom);
++	else if (implicit)	/* The hardware computes the weights. */
++		denom = FIELD_PREP(VSP_WEIGHT_DENOM_LUMA, VSP_WEIGHT_DENOM_IMPLICIT) |
++			FIELD_PREP(VSP_WEIGHT_DENOM_CHROMA, VSP_WEIGHT_DENOM_IMPLICIT);
++	vsp_write(vsp, VSP_WEIGHT_DENOM, denom);
++	vsp_write(vsp, VSP_LIST_BANK + VSP_WEIGHT_DENOM, denom);
++	if (!sl->has_weights)
++		return;
++
++	for (l = 0; l < 2; l++) {
++		for (i = 0; i < min(sl->num_ref_idx[l], VSP_H264_MAX_REFS); i++) {
++			const struct vsp_h264_weight *w = &sl->weights[l][i];
++
++			vsp_write(vsp, VSP_WEIGHT(l, i),
++				  FIELD_PREP(VSP_WEIGHT_Y, w->weight[0] & 0x1ff) |
++				  FIELD_PREP(VSP_WEIGHT_CB, w->weight[1] & 0x1ff) |
++				  FIELD_PREP(VSP_WEIGHT_CR, w->weight[2] & 0x1ff));
++			vsp_write(vsp, VSP_WEIGHT_OFFSET(l, i),
++				  FIELD_PREP(VSP_WEIGHT_OFFSET_Y, (u8)w->offset[0]) |
++				  FIELD_PREP(VSP_WEIGHT_OFFSET_CB, (u8)w->offset[1]) |
++				  FIELD_PREP(VSP_WEIGHT_OFFSET_CR, (u8)w->offset[2]));
++		}
++	}
++}
++
++static u32 vsp_h264_slice3(const struct vsp_h264_job *job,
++			   const struct vsp_h264_slice *sl, bool implicit)
++{
++	const struct v4l2_ctrl_h264_pps *pps = &job->pps;
++	u32 val, idc = sl->deblocking_idc;
++
++	/* Without another slice, 2 is the same as 0. */
++	if (idc == 2 && job->num_slices == 1)
++		idc = 0;
++	val = FIELD_PREP(VSP_SLICE3_DEBLOCK_IDC, idc) |
++	      FIELD_PREP(VSP_SLICE3_WEIGHTED_BIPRED, pps->weighted_bipred_idc) |
++	      FIELD_PREP(VSP_SLICE3_BETA, 2 * sl->beta_div2 & 0x1f) |
++	      FIELD_PREP(VSP_SLICE3_ALPHA, 2 * sl->alpha_div2 & 0x1f);
++	if (pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED)
++		val |= VSP_SLICE3_WEIGHTED_PRED;
++	if (sl->has_weights || implicit)
++		val |= VSP_SLICE3_WEIGHTED;
++	if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE)
++		val |= VSP_SLICE3_CABAC;
++	if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE)
++		val |= VSP_SLICE3_TRANSFORM_8X8;
++	/* Always set for slices that do not need it: that is what was tested. */
++	if (sl->type != V4L2_H264_SLICE_TYPE_B ||
++	    job->sps.flags & V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE)
++		val |= VSP_SLICE3_DIRECT_8X8;
++	if (sl->direct_spatial)
++		val |= VSP_SLICE3_DIRECT_SPATIAL;
++	if (pps->flags & V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED)
++		val |= VSP_SLICE3_CONSTRAINED_INTRA;
++
++	return val;
++}
++
++static void vsp_h264_get_lists(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *dst,
++			       const struct vsp_h264_slice *sl,
++			       struct vsp_h264_list lists[2])
++{
++	const struct vsp_h264_job *job = ctx->h264;
++	u8 idx[2][VSP_H264_MAX_REFS];
++	unsigned int l, i;
++
++	vsp_h264_ref_lists(&job->refs, &job->sps, job->dec.frame_num, sl, idx);
++	for (l = 0; l < 2; l++) {
++		lists[l].num = min(sl->num_ref_idx[l], VSP_H264_MAX_REFS);
++		lists[l].len = min(lists[l].num, job->refs.num_valid);
++		for (i = 0; i < lists[l].num; i++)
++			vsp_h264_get_ref(ctx, dst, idx[l][i], &lists[l].ref[i]);
++	}
++}
++
++static int vsp_h264_slice(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *dst,
++			  unsigned int nr)
++{
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++	const struct vsp_h264_job *job = ctx->h264;
++	const struct vsp_h264_slice *sl = &job->slices[nr];
++	const struct vsp_buf *buf = to_vsp_buf(&dst->vb2_buf);
++	bool cabac = job->pps.flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE;
++	bool implicit = sl->type == V4L2_H264_SLICE_TYPE_B &&
++			job->pps.weighted_bipred_idc == 2;
++	u32 type = sl->type == V4L2_H264_SLICE_TYPE_I ? 0 :
++		   sl->type == V4L2_H264_SLICE_TYPE_P ? 1 : 2;
++	u32 width = pix->width / 16, height = pix->height / 16;
++	u32 stride = pix->plane_fmt[0].bytesperline;
++	u32 luma = stride * pix->height;
++	struct vsp_dev *vsp = ctx->vsp;
++	struct vsp_h264_list lists[2];
++	s32 top, bottom;
++	unsigned int i;
++	int ret, qp;
++
++	vsp_h264_get_lists(ctx, dst, sl, lists);
++
++	ret = vsp_reset(vsp);
++	if (ret)
++		return ret;
++	if (vsp->fresh) {
++		vsp_h264_clear(vsp);
++		vsp->fresh = false;
++	}
++	vsp_write(vsp, VSP_BUS_CFG, VSP_BUS_CFG_VAL);
++	vsp_write(vsp, VSP_RUN, 0);
++	vsp_write(vsp, VSP_MODE, VSP_MODE_H264);
++	ret = vsp_h264_seek(ctx, sl, job->staged[nr]);
++	if (ret)
++		return ret;
++
++	qp = 26 + job->pps.pic_init_qp_minus26 + sl->qp_delta;
++	for (i = 0; i < VSP_COEFF_TOKEN_NUM; i++)
++		vsp_write(vsp, VSP_COEFF_TOKEN(i), vsp->coeff_token[i]);
++	vsp_write(vsp, VSP_RUN, 0);
++	vsp_write_addr(vsp, VSP_DST_Y, buf->dma, luma);
++	vsp_write_addr(vsp, VSP_DST_UV, buf->dma + luma, luma / 2);
++	vsp_write_addr(vsp, VSP_DST_MB, buf->mb_info.dma, buf->mb_info.size);
++	if (cabac)
++		vsp_h264_write_cabac(vsp, sl, qp);
++
++	vsp_write(vsp, VSP_MODE, VSP_MODE_SLICE | VSP_MODE_H264 |
++				 FIELD_PREP(VSP_MODE_TYPE, type));
++	/*
++	 * The reader removes the emulation prevention bytes. With them in the
++	 * length, a slice that is not the last one ends with a VLD error.
++	 */
++	vsp_write(vsp, VSP_NAL_SIZE, sl->size - sl->escapes);
++	vsp_write(vsp, VSP_SLICE0, VSP_SLICE0_ON | FIELD_PREP(VSP_SLICE0_QP, qp) |
++				   FIELD_PREP(VSP_SLICE0_NR, nr) |
++				   FIELD_PREP(VSP_SLICE0_MBS, width * height));
++	vsp_write(vsp, VSP_SLICE1, 0);
++	vsp_write(vsp, VSP_SLICE2,
++		  (job->sps.profile_idc != 66 ? VSP_SLICE2_NOT_BASELINE : 0) |
++		  (job->scaling ? VSP_SLICE2_SCALING : 0) |
++		  FIELD_PREP(VSP_SLICE2_FIRST_MB, sl->first_mb) |
++		  FIELD_PREP(VSP_SLICE2_FIRST_Y, sl->first_mb / width) |
++		  FIELD_PREP(VSP_SLICE2_FIRST_X, sl->first_mb % width));
++	vsp_write(vsp, VSP_SLICE3, vsp_h264_slice3(job, sl, implicit));
++	/* Both counts are minus 1, so an unused list has all bits set. */
++	vsp_write(vsp, VSP_SLICE4,
++		  FIELD_PREP(VSP_SLICE4_QP_CB, job->pps.chroma_qp_index_offset & 0x1f) |
++		  FIELD_PREP(VSP_SLICE4_QP_CR, vsp_h264_cr_offset(job) & 0x1f) |
++		  FIELD_PREP(VSP_SLICE4_NUM_L0, (lists[0].num - 1) & 0x1f) |
++		  FIELD_PREP(VSP_SLICE4_NUM_L1, (lists[1].num - 1) & 0x1f) |
++		  FIELD_PREP(VSP_SLICE4_LEN_L0, lists[0].len) |
++		  FIELD_PREP(VSP_SLICE4_LEN_L1, lists[1].len));
++	top = job->dec.top_field_order_cnt;
++	bottom = job->dec.bottom_field_order_cnt;
++	/*
++	 * Not relative to the picture: the hardware keeps the order counts of
++	 * the references in the macroblock data, and temporal direct mode has
++	 * to find them again in list 0 of a later picture. Else it hangs.
++	 */
++	vsp_write(vsp, VSP_POC(0), min(top, bottom));
++	vsp_write(vsp, VSP_POC(1), top);
++	vsp_write(vsp, VSP_POC(2), bottom);
++	vsp_write(vsp, VSP_5C, 0);
++	vsp_write(vsp, VSP_60, 0);
++	vsp_write(vsp, VSP_SIZE, pix->height << 16 | stride);
++	vsp_write(vsp, VSP_SIZE_MB, height << 8 | width);
++	vsp_h264_write_refs(ctx, lists, luma);
++	vsp_write_range(vsp, VSP_184, 0, VSP_184_NUM);
++	vsp_h264_write_weights(vsp, sl, implicit);
++	if (job->scaling)
++		vsp_h264_write_scaling(vsp, &job->matrix);
++
++	return 0;
++}
++
++/**
++ * vsp_h264_decode() - Decode the picture that vsp_h264_prepare() has read
++ * @ctx: the context
++ * @dst: buffer for the picture
++ *
++ * The caller holds hw_lock and has powered the hardware up.
++ */
++int vsp_h264_decode(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *dst)
++{
++	const struct v4l2_pix_format_mplane *pix = &ctx->decoded_fmt.fmt.pix_mp;
++	const struct vsp_buf *buf = to_vsp_buf(&dst->vb2_buf);
++	unsigned long deadline = jiffies + msecs_to_jiffies(VSP_PICTURE_MS);
++	unsigned int i;
++	int ret = 0;
++
++	lockdep_assert_held(&ctx->vsp->hw_lock);
++
++	if (!buf->dma || buf->size < pix->plane_fmt[0].sizeimage ||
++	    buf->mb_info.size < ctx->blank_mb_info.size)
++		return -EINVAL;
++
++	for (i = 0; !ret && i < ctx->h264->num_slices; i++) {
++		ret = vsp_h264_slice(ctx, dst, i);
++		if (!ret)
++			ret = vsp_run(ctx->vsp, deadline);
++	}
++
++	return ret;
++}
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp-regs.h b/drivers/media/platform/sprd/vsp/sprd-vsp-regs.h
+new file mode 100644
+index 0000000..905131f
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp-regs.h
+@@ -0,0 +1,230 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Registers of the Unisoc VSP, offsets from the start of its window.
++ *
++ * Sources:
++ * [K] GPL-2.0 kernel driver of Unisoc for the UMS512, sprd_vsp.c, vsp_common.h,
++ *     and vsp_isr_func.c,
++ *     Copyright (C) 2012-2019 Spreadtrum Communications Inc.
++ * [M] mainline drivers/iommu/sprd-iommu.c, Copyright (C) 2020 Unisoc, Inc.
++ * [R] GPL-2.0 driver sprd-vsp-dec.c for the UMS9230 in the Xiaomi Redmi A5, by
++ *     EberhartLeberhart, commit d27cb428dd80
++ * [T] measured on the Galaxy Tab A8. The values for H.264 Baseline from [R]
++ *     give correct pictures there.
++ * [A] own analysis of what the H.264 decoder in the firmware of the tablet
++ *     writes: only the meaning of registers, no code and no tables. Main and
++ *     High for progressive video give correct pictures on the tablet with
++ *     them. Not tested: constrained intra prediction, deblocking 2,
++ *     long-term references, direct 4x4, and all of fields.
++ */
++
++#ifndef SPRD_VSP_REGS_H
++#define SPRD_VSP_REGS_H
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++
++/* IOMMU, set up by sprd-iommu [M] */
++#define VSP_MMU_CFG			0x0004
++#define VSP_MMU_UPDATE			0x0008
++#define VSP_MMU_AUTH_CFG		0x000c
++#define VSP_MMU_FIRST_PPN		0x0010
++#define VSP_MMU_DEFAULT_PPN_RD		0x0014
++#define VSP_MMU_DEFAULT_PPN_WR		0x0018
++#define VSP_MMU_FIRST_VPN		0x001c
++#define VSP_MMU_VPN_RANGE		0x0020
++/*
++ * First addresses of accesses that the IOMMU refused, up to 0x68: from the
++ * GPL-2.0 driver of Unisoc, sprd_iommuvau_hal_register.h,
++ * Copyright (C) 2019 Spreadtrum Communications Inc. It also has 0xa0.
++ */
++#define VSP_MMU_FAULT_FIRST		0x0044
++#define VSP_MMU_FAULT_LAST		0x0068
++/*
++ * The driver of Unisoc has these at 0x60 to 0x6c, but only the enable
++ * register at 0xa0 keeps a value [T]. The others [R].
++ */
++#define VSP_MMU_INT_EN			0x00a0
++#define VSP_MMU_INT_CLR			0x00a4
++#define VSP_MMU_INT_RAW			0x00ac
++#define VSP_MMU_INT_ALL			0xff
++
++/* Global registers [K] */
++#define VSP_INT_STS			0x1000
++#define VSP_INT_MASK			0x1004
++#define VSP_INT_CLR			0x1008
++#define VSP_INT_RAW			0x100c
++#define VSP_INT_BSM_OVERFLOW		BIT(0)
++#define VSP_INT_DONE			BIT(2)	/* [R] */
++#define VSP_INT_VLD_ERROR		BIT(4)
++#define VSP_INT_TIMEOUT			BIT(5)
++#define VSP_INT_DONE2			BIT(12)	/* [R] */
++#define VSP_INT_ERRORS \
++	(VSP_INT_BSM_OVERFLOW | VSP_INT_VLD_ERROR | VSP_INT_TIMEOUT)
++#define VSP_INT_USED			(VSP_INT_ERRORS | VSP_INT_DONE | VSP_INT_DONE2)
++#define VSP_INT_ALL			0x1fff
++#define VSP_AXI_STS			0x101c
++#define VSP_QOS				0x1194
++#define VSP_QOS_AW			GENMASK(31, 29)
++#define VSP_QOS_AR			GENMASK(25, 23)
++
++/* From here on [R] and [T], if nothing else is noted */
++#define VSP_BUS_CFG			0x1010
++#define VSP_BUS_CFG_VAL			0xd0
++#define VSP_MODE			0x1020
++#define VSP_MODE_H264			0x4
++#define VSP_MODE_SLICE			0x11000000
++/* 0 I, 1 P, 2 B [A]. Fields and AFBC have other bits here. */
++#define VSP_MODE_TYPE			GENMASK(18, 16)
++#define VSP_SIZE_MB			0x1024
++#define VSP_RUN				0x1028
++#define VSP_START			0x1030
++#define VSP_START_VAL			0xa
++#define VSP_NAL_SIZE			0x1034
++#define VSP_38				0x1038
++
++/* The slice */
++#define VSP_SLICE0			0x103c
++#define VSP_SLICE0_ON			BIT(31)
++#define VSP_SLICE0_QP			GENMASK(30, 25)
++#define VSP_SLICE0_NR			GENMASK(24, 16)
++#define VSP_SLICE0_MBS			GENMASK(15, 0)
++#define VSP_SLICE1			0x1040
++#define VSP_SLICE2			0x1044
++#define VSP_SLICE2_NOT_BASELINE		BIT(31)	/* profile_idc is not 66 [A] */
++#define VSP_SLICE2_SCALING		BIT(29)	/* use the scaling lists [A] */
++#define VSP_SLICE2_FIRST_MB		GENMASK(28, 16)
++#define VSP_SLICE2_FIRST_Y		GENMASK(15, 8)
++#define VSP_SLICE2_FIRST_X		GENMASK(7, 0)
++#define VSP_SLICE3			0x1048
++/* Bits 20 to 31 are 0 for pictures without fields [A]. */
++#define VSP_SLICE3_DEBLOCK_IDC		GENMASK(20, 19)	/* [T] 0 and 1, [A] 2 */
++#define VSP_SLICE3_WEIGHTED_BIPRED	GENMASK(18, 17)	/* from the PPS [A] */
++#define VSP_SLICE3_WEIGHTED_PRED	BIT(16)	/* from the PPS [A] */
++#define VSP_SLICE3_WEIGHTED		BIT(15)	/* this slice uses weights [A] */
++#define VSP_SLICE3_CABAC		BIT(14)	/* [A] */
++#define VSP_SLICE3_TRANSFORM_8X8	BIT(13)	/* [A] */
++/* [R] always sets this one. It is direct_8x8_inference_flag [A]. */
++#define VSP_SLICE3_DIRECT_8X8		BIT(12)
++#define VSP_SLICE3_DIRECT_SPATIAL	BIT(11)	/* [A] */
++#define VSP_SLICE3_CONSTRAINED_INTRA	BIT(10)	/* [A] */
++#define VSP_SLICE3_BETA			GENMASK(9, 5)
++#define VSP_SLICE3_ALPHA		GENMASK(4, 0)
++#define VSP_SLICE4			0x104c
++/*
++ * Pictures in each list, not more than num_ref_idx: bits 0 to 4, bit 5 [A].
++ * [R] has the number of references of the picture in the first one.
++ */
++#define VSP_SLICE4_LEN_L1_HIGH		BIT(31)
++#define VSP_SLICE4_LEN_L0_HIGH		BIT(30)
++#define VSP_SLICE4_LEN_L1		GENMASK(29, 25)
++#define VSP_SLICE4_LEN_L0		GENMASK(24, 20)
++/* num_ref_idx minus 1 */
++#define VSP_SLICE4_NUM_L1		GENMASK(19, 15)
++#define VSP_SLICE4_NUM_L0		GENMASK(14, 10)
++/* The driver for the UMS9230 always has -2 here, the default of x264. */
++#define VSP_SLICE4_QP_CR		GENMASK(9, 5)
++#define VSP_SLICE4_QP_CB		GENMASK(4, 0)
++/* The picture, its top field, and its bottom field [A] */
++#define VSP_POC(i)			(0x1050 + 4 * (i))
++#define VSP_POC_NUM			3
++#define VSP_5C				0x105c
++#define VSP_60				0x1060
++/*
++ * Numbers of the references, 6 bits each, 32 for each list [A]. A register has
++ * five. Entry 15 of a group is in the upper two bits of its three registers.
++ */
++#define VSP_REF_NR_L0(i)		(0x1068 + 4 * (i))
++#define VSP_REF_NR_L1(i)		(0x1074 + 4 * (i))
++#define VSP_REF_NR_L0_HIGH0		0x1064
++#define VSP_REF_NR_L0_HIGH(i)		(0x115c + 4 * (i))	/* 1 and 2 */
++#define VSP_REF_NR_L1_HIGH(i)		(0x1168 + 4 * (i))
++#define VSP_REF_NR_PER_REG		5
++#define VSP_REF_NR_REGS			3
++#define VSP_REF_NR_EMPTY		0x3f
++
++/* Addresses, in units of 16 bytes */
++#define VSP_BSM_ADDR			0x1080
++#define VSP_DST_Y			0x1088
++#define VSP_DST_UV			0x108c
++#define VSP_DST_MB			0x1090
++
++/*
++ * Height and width. The lower half is not the stride: the hardware writes the
++ * rows without a gap, whatever is here [T].
++ */
++#define VSP_SIZE			0x1180
++/* For fields, 32 numbers of 5 bits [A] */
++#define VSP_184				0x1184
++#define VSP_184_NUM			6
++
++/*
++ * Everything about the entries of the lists is there twice: for the entries 0
++ * to 15, and 0xe00 further on for 16 to 31, which only fields have [A].
++ */
++#define VSP_LIST_BANK			0xe00
++#define VSP_LIST_POC(l, i)		(0x1200 + 0x40 * (l) + 4 * (i))	/* L1: [A] */
++/* One bit for each entry, list 1 in the upper half: long-term, or not used [A] */
++#define VSP_LIST_LONG			0x1280
++#define VSP_LIST_LONG_L1		GENMASK(31, 16)
++#define VSP_LIST_LONG_L0		GENMASK(15, 0)
++/* log2 of the denominators, 5 for implicit weights [A] */
++#define VSP_WEIGHT_DENOM		0x1284
++#define VSP_WEIGHT_DENOM_CHROMA		GENMASK(15, 8)
++#define VSP_WEIGHT_DENOM_LUMA		GENMASK(7, 0)
++#define VSP_WEIGHT_DENOM_IMPLICIT	5
++/* The next three: [A] */
++#define VSP_WEIGHT(l, i)		(0x1288 + 0x80 * (l) + 8 * (i))
++#define VSP_WEIGHT_CR			GENMASK(26, 18)
++#define VSP_WEIGHT_CB			GENMASK(17, 9)
++#define VSP_WEIGHT_Y			GENMASK(8, 0)
++#define VSP_WEIGHT_OFFSET(l, i)		(0x128c + 0x80 * (l) + 8 * (i))
++#define VSP_WEIGHT_OFFSET_CR		GENMASK(23, 16)
++#define VSP_WEIGHT_OFFSET_CB		GENMASK(15, 8)
++#define VSP_WEIGHT_OFFSET_Y		GENMASK(7, 0)
++/* All weights and offsets of a bank */
++#define VSP_WEIGHTS			0x1288
++#define VSP_WEIGHTS_NUM			64
++
++/*
++ * Scaling lists, row after row, the first byte in the lowest bits [A]:
++ * three of 4x4 (Y, Cb, Cr), and one of 8x8, for inter and for intra
++ */
++#define VSP_SCALING_4X4_INTER		0x1400
++#define VSP_SCALING_4X4_INTRA		0x1440
++#define VSP_SCALING_8X8_INTER		0x1480
++#define VSP_SCALING_8X8_INTRA		0x14c0
++
++/* Start values of the CABAC contexts, see sprd-vsp-cabac.c [A] */
++#define VSP_CABAC(i)			(0x1800 + 4 * (i))
++#define VSP_CABAC_NUM			454
++
++/* Slots 0 to 31 are list 0 [T], 32 to 63 are list 1 [A]. */
++#define VSP_REF_Y(i)			(0x2400 + 4 * (i))
++#define VSP_REF_UV(i)			(0x2500 + 4 * (i))
++#define VSP_REF_MB(i)			(0x2600 + 4 * (i))
++#define VSP_REF_SLOTS			64
++#define VSP_REF_SLOTS_L1		32
++
++#define VSP_COEFF_TOKEN(i)		(0x3000 + 4 * (i))
++#define VSP_COEFF_TOKEN_NUM		72
++
++/* Bitstream reader */
++#define VSP_BSM_SIZE			0x8000
++#define VSP_BSM_SIZE_ON			BIT(31)
++#define VSP_BSM_START			0x8004
++#define VSP_BSM_START_READ		BIT(31)
++#define VSP_BSM_START_SEARCH		(BIT(31) | BIT(30))
++#define VSP_BSM_CMD			0x8008
++#define VSP_BSM_CMD_INIT		6
++#define VSP_BSM_CMD_BITS		GENMASK(29, 24)
++#define VSP_BSM_CMD_CONSUME		BIT(0)
++#define VSP_BSM_WINDOW			0x8010
++#define VSP_BSM_STATUS			0x8018
++#define VSP_BSM_STATUS_BUSY		BIT(27)
++#define VSP_BSM_SEARCH			0x801c
++#define VSP_BSM_SEARCH_FOUND		BIT(2)
++#define VSP_BSM_READY			0x8020
++#define VSP_BSM_READY_ON		BIT(0)
++
++#endif
+diff --git a/drivers/media/platform/sprd/vsp/sprd-vsp.h b/drivers/media/platform/sprd/vsp/sprd-vsp.h
+new file mode 100644
+index 0000000..edb48db
+--- /dev/null
++++ b/drivers/media/platform/sprd/vsp/sprd-vsp.h
+@@ -0,0 +1,202 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* Unisoc VSP video decoder: definitions shared by the parts of the driver */
++
++#ifndef SPRD_VSP_H
++#define SPRD_VSP_H
++
++#include <linux/completion.h>
++#include <linux/io.h>
++#include <linux/mutex.h>
++#include <linux/reset.h>
++#include <linux/workqueue.h>
++#include <media/media-device.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-mem2mem.h>
++
++#include "sprd-vsp-h264-parse.h"
++#include "sprd-vsp-regs.h"
++
++#define VSP_MIN_SIZE		64
++#define VSP_MAX_WIDTH		1920
++#define VSP_MAX_HEIGHT		1088
++/* Portrait: the wide side can be the height, if the other one is not wide. */
++#define VSP_MAX_MBS		(VSP_MAX_WIDTH / 16 * (VSP_MAX_HEIGHT / 16))
++/* The GPU needs this for buffers that it imports. */
++#define VSP_STRIDE_ALIGN	64
++#define VSP_MB_INFO_SIZE	128
++/* A slice must start a macroblock row, see vsp_h264_check_slices(). */
++#define VSP_MAX_SLICES		(VSP_MAX_WIDTH / 16)
++/* Bytes of a slice in the staging buffer: start code, slice, end mark, zeros */
++#define VSP_STAGED_SIZE(size)	ALIGN((size) + 3 + 4 + 64, 64)
++/*
++ * What a picture can need. The driver refuses pictures that need something
++ * that is not in vsp_features, so that the client can decode them itself.
++ */
++#define VSP_FEAT_MAIN		BIT(0)	/* profile_idc other than 66 */
++#define VSP_FEAT_REFS		BIT(1)	/* lists with more than 8 entries */
++#define VSP_FEAT_CABAC		BIT(2)
++#define VSP_FEAT_TRANSFORM_8X8	BIT(3)
++#define VSP_FEAT_B_SPATIAL	BIT(4)	/* B slices, direct mode from neighbours */
++#define VSP_FEAT_B_TEMPORAL	BIT(5)	/* B slices, direct mode from list 1 */
++#define VSP_FEAT_WEIGHTED_P	BIT(6)
++#define VSP_FEAT_WEIGHTED_B	BIT(7)
++#define VSP_FEAT_IMPLICIT	BIT(8)
++#define VSP_FEAT_CHROMA_QP	BIT(9)	/* other QP offset for Cr than for Cb */
++#define VSP_FEAT_SCALING	BIT(10)
++#define VSP_FEAT_INTRA		BIT(11)	/* constrained_intra_pred_flag */
++#define VSP_FEAT_DEBLOCK_2	BIT(12)	/* no filter across slices */
++/*
++ * Width not a multiple of 64. The hardware writes the rows without a gap, and
++ * the GPU cannot use such a buffer.
++ */
++#define VSP_FEAT_STRIDE		BIT(13)
++#define VSP_FEAT_PORTRAIT	BIT(14)
++#define VSP_FEAT_MIDROW		BIT(15)	/* slices that start inside a row */
++#define VSP_FEAT_LONG_TERM	BIT(16)
++#define VSP_FEAT_DIRECT_4X4	BIT(17)	/* B without direct_8x8_inference_flag */
++
++/* What a client can expect from these profiles, apart from interlaced video */
++#define VSP_FEATS_MAIN \
++	(VSP_FEAT_MAIN | VSP_FEAT_REFS | VSP_FEAT_CABAC | VSP_FEAT_B_SPATIAL |	\
++	 VSP_FEAT_B_TEMPORAL | VSP_FEAT_WEIGHTED_P | VSP_FEAT_WEIGHTED_B |	\
++	 VSP_FEAT_IMPLICIT)
++#define VSP_FEATS_HIGH \
++	(VSP_FEATS_MAIN | VSP_FEAT_TRANSFORM_8X8 | VSP_FEAT_CHROMA_QP | VSP_FEAT_SCALING)
++/* What gave correct pictures on the hardware */
++#define VSP_FEATS_TESTED	(VSP_FEATS_HIGH | VSP_FEAT_PORTRAIT)
++
++/*
++ * The hardware knows references by a number of 6 bits. The index of the
++ * buffer is this number, 62 is the blank picture, and 63 means empty.
++ */
++#define VSP_MAX_PICTURES	62
++#define VSP_BLANK_NR		62
++
++struct vsp_dma {
++	void *cpu;
++	dma_addr_t dma;
++	size_t size;
++};
++
++struct vsp_dev {
++	struct device *dev;
++	void __iomem *base;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	struct reset_control_bulk_data resets[2];
++	int irq;
++
++	struct v4l2_device v4l2_dev;
++	struct video_device vfd;
++	struct media_device mdev;
++	struct v4l2_m2m_dev *m2m_dev;
++	/* Serializes the ioctls. */
++	struct mutex lock;
++
++	struct workqueue_struct *wq;
++	struct work_struct job_work;
++	/*
++	 * Held while the hardware runs. A client can give a capture buffer
++	 * other memory at any time, also while it is a reference of the
++	 * running job. That has to wait for the end of the job.
++	 */
++	struct mutex hw_lock;
++	struct completion done;
++	u32 int_raw;
++	u32 mmu_raw;
++
++	/* The hardware lost its registers since the last job. */
++	bool fresh;
++	/* The bus of the VSP hangs. Only a restart of the system helps. */
++	bool dead;
++	/* The IOMMU or an address is wrong. Nothing may start any more. */
++	bool stopped;
++	bool mmu_lost;
++	/* What the IOMMU translates */
++	dma_addr_t win_start;
++	dma_addr_t win_end;
++
++	u32 coeff_token[VSP_COEFF_TOKEN_NUM];
++	struct page *guard_page;
++	struct sg_table guard;
++};
++
++struct vsp_buf {
++	/* Has to be the first member. */
++	struct v4l2_m2m_buffer m2m;
++	/* Protected by hw_lock, 0 without memory */
++	dma_addr_t dma;
++	size_t size;
++	struct vsp_dma mb_info;
++};
++
++/* The controls of a job. A client can change its own at any time. */
++struct vsp_h264_job {
++	struct v4l2_ctrl_h264_sps sps;
++	struct v4l2_ctrl_h264_pps pps;
++	struct v4l2_ctrl_h264_scaling_matrix matrix;
++	struct v4l2_ctrl_h264_decode_params dec;
++	struct v4l2_h264_reflist_builder refs;
++	struct vsp_h264_slice slices[VSP_MAX_SLICES];
++	/* Where each slice is in the staging buffer */
++	u32 staged[VSP_MAX_SLICES];
++	unsigned int num_slices;
++	/* The scaling lists have other values than 16. */
++	bool scaling;
++};
++
++struct vsp_ctx {
++	struct v4l2_fh fh;
++	struct vsp_dev *vsp;
++	struct v4l2_ctrl_handler hdl;
++	struct mutex vb_mutex;		/* lock of both queues */
++	struct v4l2_format coded_fmt;
++	struct v4l2_format decoded_fmt;
++	u32 sequence;
++
++	/* Copy of the bitstream that the client cannot change */
++	u8 *stream;
++	size_t stream_size;
++	/* The slices, each with an end mark, for the hardware */
++	struct vsp_dma staging;
++	/* In place of missing references */
++	struct vsp_dma blank;
++	struct vsp_dma blank_mb_info;
++	struct vsp_h264_job *h264;
++};
++
++static inline struct vsp_buf *to_vsp_buf(struct vb2_buffer *vb)
++{
++	return container_of(to_vb2_v4l2_buffer(vb), struct vsp_buf, m2m.vb);
++}
++
++#include <linux/soc/sprd/iommu.h>
++
++static inline u32 vsp_read(struct vsp_dev *vsp, u32 reg)
++{
++	return readl(vsp->base + reg);
++}
++
++static inline void vsp_write(struct vsp_dev *vsp, u32 reg, u32 val)
++{
++	writel(val, vsp->base + reg);
++}
++
++void vsp_write_addr(struct vsp_dev *vsp, u32 reg, dma_addr_t dma, size_t size);
++
++int vsp_reset(struct vsp_dev *vsp);
++int vsp_run(struct vsp_dev *vsp, unsigned long deadline);
++
++/* sprd-vsp-h264.c */
++int vsp_h264_check(const struct v4l2_ctrl_h264_sps *sps,
++		   const struct v4l2_ctrl_h264_pps *pps);
++int vsp_h264_prepare(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *src);
++int vsp_h264_decode(struct vsp_ctx *ctx, struct vb2_v4l2_buffer *dst);
++void vsp_h264_init_coeff_token(u32 *table);
++bool vsp_has(u32 features);
++
++/* sprd-vsp-cabac.c */
++void vsp_cabac_init(bool intra, unsigned int idc, int qp, u8 states[VSP_CABAC_NUM]);
++
++#endif

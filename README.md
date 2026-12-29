@@ -22,7 +22,6 @@ The packaging and the defaults follow Nura.
 | `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/foliate-poppler` | E-book reader that draws PDF files with Poppler, not in the image |
-| `packages/foliate-pdfjs` | E-book reader that draws PDF files with PDF.js, not in the image |
 | `packages/plasma-keyboard-stroke` | Chinese stroke input for the touch keyboard, not in the image |
 | `tools/` | Build scripts and the package list of the image |
 
@@ -35,6 +34,9 @@ This work is built on:
 - [KDE](https://kde.org)
 - [Nura](https://nura.eco)
 - [librehat's port to this tablet](https://github.com/librehat/gta8-sm-x200-linux)
+- [EberhartLeberhart's port of the Xiaomi Redmi A5](https://github.com/EberhartLeberhart/Mainline-Linux-f-r-das-Xiaomi-Redmi-A5-serenity-), whose driver showed how the video decoder works
+- The rkvdec driver of Linux by Collabora, for a table of the video decoder
+- [Rockchip's kernel](https://github.com/rockchip-linux/kernel), for the register table of the rear camera
 
 The AI agents Claude, Codex, and Grok took part in it.
 

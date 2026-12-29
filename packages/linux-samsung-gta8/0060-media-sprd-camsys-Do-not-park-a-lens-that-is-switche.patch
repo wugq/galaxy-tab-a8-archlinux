@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 11:08:40 +0000
+Subject: [PATCH] media: sprd: camsys: Do not park a lens that is switched off
+
+The lens is moved to its rest position when the stream stops. If a program
+has closed the lens before, the lens has no power any more, and the write
+goes to a chip that does not answer.
+
+Leave out such a lens. Its driver parks it when it switches it off.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/capture.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/capture.c b/drivers/media/platform/sprd/camsys/capture.c
+index 2e3bf85..3464900 100644
+--- a/drivers/media/platform/sprd/camsys/capture.c
++++ b/drivers/media/platform/sprd/camsys/capture.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/dma-buf.h>
++#include <linux/pm_runtime.h>
+ 
+ #include <media/v4l2-ctrls.h>
+ #include <media/v4l2-ioctl.h>
+@@ -252,15 +253,29 @@ static void sprd_cap_park_ancillary_lenses(struct media_device *mdev,
+ 	mutex_unlock(&mdev->graph_mutex);
+ 
+ 	for (i = 0; i < count; i++) {
++		struct device *dev = lenses[i]->dev;
+ 		struct v4l2_ctrl *ctrl;
++		int ret;
+ 
+-		if (!lenses[i]->ctrl_handler)
++		if (!dev || !lenses[i]->ctrl_handler)
++			continue;
++
++		/*
++		 * A program can close the lens before it stops the stream. The
++		 * lens is off then, and its driver has already parked it.
++		 */
++		ret = pm_runtime_get_if_active(dev);
++		if (!ret)
+ 			continue;
+ 
+ 		ctrl = v4l2_ctrl_find(lenses[i]->ctrl_handler,
+ 				      V4L2_CID_FOCUS_ABSOLUTE);
+ 		if (ctrl)
+ 			v4l2_ctrl_s_ctrl(ctrl, 0);
++
++		/* It is negative if the driver does not use runtime PM. */
++		if (ret > 0)
++			pm_runtime_put(dev);
+ 	}
+ }
+ 

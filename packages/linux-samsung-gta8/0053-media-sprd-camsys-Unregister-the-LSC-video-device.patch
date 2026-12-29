@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:49:08 +0000
+Subject: [PATCH] media: sprd: camsys: Unregister the LSC video device
+
+The video device for the lens shading table was registered with each
+DCAM, but never unregistered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/dcam.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 746f075..7cb3965 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -473,6 +473,7 @@ void sprd_dcam_unregister(struct sprd_camsys *cs, unsigned int index)
+ 
+ 	sprd_stats_vdev_unregister(&dcam->stats);
+ 	sprd_capture_vdev_unregister(&dcam->capture);
++	sprd_lsc_vdev_unregister(&dcam->lsc);
+ 	sprd_config_vdev_unregister(&dcam->config);
+ 	v4l2_device_unregister_subdev(&dcam->subdev);
+ 	v4l2_subdev_cleanup(&dcam->subdev);

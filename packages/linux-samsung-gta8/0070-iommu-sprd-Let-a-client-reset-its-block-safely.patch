@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] iommu/sprd: Let a client reset its block safely
+
+The IOMMU of the video decoder is inside the block. The reset of the
+decoder can clear it, and no register may be accessed during the reset.
+Other tasks flush the TLB at any time.
+
+Add a function that runs the reset of the client under the lock, sets up
+the IOMMU again, and reads it back. Add another one that only checks the
+registers, for use before each start.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/iommu/sprd-iommu.c     | 97 +++++++++++++++++++++++++++++++++-
+ include/linux/soc/sprd/iommu.h | 12 +++++
+ 2 files changed, 107 insertions(+), 2 deletions(-)
+ create mode 100644 include/linux/soc/sprd/iommu.h
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+index d9b6312..27a554a 100644
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -21,6 +21,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
++#include <linux/soc/sprd/iommu.h>
+ #include <linux/spinlock.h>
+ 
+ #define SPRD_IOMMU_PAGE_SHIFT	12
+@@ -66,7 +67,7 @@ enum sprd_iommu_version {
+  * @iommu: IOMMU core representation
+  * @group: IOMMU group
+  * @eb: gate clock which controls IOMMU access
+- * @lock: held for register access
++ * @lock: held for register access and while the client resets the block
+  * @fill: entries without a mapping point to the protect page
+  */
+ struct sprd_iommu_device {
+@@ -80,7 +81,7 @@ struct sprd_iommu_device {
+ 	struct device		*dev;
+ 	struct iommu_device	iommu;
+ 	struct clk		*eb;
+-	spinlock_t		lock; /* serializes register access */
++	spinlock_t		lock; /* no register access in a client reset */
+ 	bool			fill;
+ };
+ 
+@@ -323,6 +324,98 @@ static void sprd_iommu_hw_init(struct sprd_iommu_device *sdev,
+ 	sprd_iommu_hw_en(sdev, true);
+ }
+ 
++static int sprd_iommu_hw_check(struct sprd_iommu_device *sdev)
++{
++	struct sprd_iommu_domain *dom = sdev->dom;
++	u32 prot = sdev->prot_page_pa >> SPRD_IOMMU_PAGE_SHIFT;
++	const struct {
++		u32 reg, mask, val;
++	} regs[] = {
++		{ SPRD_VAU_CFG, SPRD_IOMMU_EN | SPRD_IOMMU_VAOR_BYPASS, SPRD_IOMMU_EN },
++		{ SPRD_VAU_FIRST_PPN, ~0, dom->pgt_pa >> SPRD_IOMMU_PAGE_SHIFT },
++		{ SPRD_VAU_DEFAULT_PPN_RD, ~0, prot },
++		{ SPRD_VAU_DEFAULT_PPN_WR, ~0, prot },
++		{ SPRD_VAU_FIRST_VPN, ~0, sdev->iova_start >> SPRD_IOMMU_PAGE_SHIFT },
++		{ SPRD_VAU_VPN_RANGE, ~0,
++		  (sdev->iova_end - sdev->iova_start) >> SPRD_IOMMU_PAGE_SHIFT },
++	};
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		u32 val = sprd_iommu_read(sdev, regs[i].reg);
++
++		if ((val & regs[i].mask) == regs[i].val)
++			continue;
++		dev_err(sdev->dev, "register 0x%02x is 0x%08x, expected 0x%08x\n",
++			regs[i].reg, val, regs[i].val);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static struct sprd_iommu_device *sprd_iommu_of_client(struct device *dev)
++{
++	struct sprd_iommu_device *sdev;
++
++	if (!device_iommu_mapped(dev))
++		return NULL;
++	sdev = dev_iommu_priv_get(dev);
++
++	return sdev->dom && sdev->ver == SPRD_IOMMU_VAU ? sdev : NULL;
++}
++
++/**
++ * sprd_iommu_check_client() - Check that the translation is on
++ * @dev: client device, powered on
++ *
++ * A client that writes to memory without translation could damage anything.
++ *
++ * Return: 0 when all registers have their values
++ */
++int sprd_iommu_check_client(struct device *dev)
++{
++	struct sprd_iommu_device *sdev = sprd_iommu_of_client(dev);
++
++	if (!sdev)
++		return -ENODEV;
++
++	guard(spinlock_irqsave)(&sdev->lock);
++
++	return sprd_iommu_hw_check(sdev);
++}
++EXPORT_SYMBOL_GPL(sprd_iommu_check_client);
++
++/**
++ * sprd_iommu_reset_client() - Reset a client that contains the IOMMU
++ * @dev: client device, powered on, without running transfers
++ * @reset: asserts and releases the reset, must not sleep
++ * @data: for @reset
++ *
++ * The reset can clear the IOMMU, and nothing may access its registers then.
++ * Other tasks flush the TLB at any time, so the reset has to run under the lock.
++ *
++ * Return: 0 when the translation is on again
++ */
++int sprd_iommu_reset_client(struct device *dev, int (*reset)(void *data), void *data)
++{
++	struct sprd_iommu_device *sdev = sprd_iommu_of_client(dev);
++	int ret;
++
++	if (!sdev)
++		return -ENODEV;
++
++	guard(spinlock_irqsave)(&sdev->lock);
++	ret = reset(data);
++	if (ret)
++		return ret;
++	sprd_iommu_hw_init(sdev, sdev->dom);
++	sprd_iommu_tlb_flush(sdev);
++
++	return sprd_iommu_hw_check(sdev);
++}
++EXPORT_SYMBOL_GPL(sprd_iommu_reset_client);
++
+ static int sprd_iommu_attach_device(struct iommu_domain *domain,
+ 				    struct device *dev,
+ 				    struct iommu_domain *old)
+diff --git a/include/linux/soc/sprd/iommu.h b/include/linux/soc/sprd/iommu.h
+new file mode 100644
+index 0000000..ca6aedc
+--- /dev/null
++++ b/include/linux/soc/sprd/iommu.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* For devices with an IOMMU inside their own reset domain */
++
++#ifndef __LINUX_SOC_SPRD_IOMMU_H
++#define __LINUX_SOC_SPRD_IOMMU_H
++
++struct device;
++
++int sprd_iommu_check_client(struct device *dev);
++int sprd_iommu_reset_client(struct device *dev, int (*reset)(void *data), void *data);
++
++#endif

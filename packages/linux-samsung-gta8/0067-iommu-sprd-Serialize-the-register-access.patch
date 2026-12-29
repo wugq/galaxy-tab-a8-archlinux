@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] iommu/sprd: Serialize the register access
+
+Mapping memory flushes the TLB, and this can happen at the same time as
+an attach or a runtime suspend, which change other registers of the IOMMU.
+Protect the registers with a lock.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/iommu/sprd-iommu.c | 29 +++++++++++++++++++++--------
+ 1 file changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/iommu/sprd-iommu.c b/drivers/iommu/sprd-iommu.c
+index a37d312..b5c1165 100644
+--- a/drivers/iommu/sprd-iommu.c
++++ b/drivers/iommu/sprd-iommu.c
+@@ -21,6 +21,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
++#include <linux/spinlock.h>
+ 
+ #define SPRD_IOMMU_PAGE_SHIFT	12
+ #define SPRD_IOMMU_PAGE_SIZE	SZ_4K
+@@ -65,6 +66,7 @@ enum sprd_iommu_version {
+  * @iommu: IOMMU core representation
+  * @group: IOMMU group
+  * @eb: gate clock which controls IOMMU access
++ * @lock: held for register access
+  */
+ struct sprd_iommu_device {
+ 	struct sprd_iommu_domain	*dom;
+@@ -77,6 +79,7 @@ struct sprd_iommu_device {
+ 	struct device		*dev;
+ 	struct iommu_device	iommu;
+ 	struct clk		*eb;
++	spinlock_t		lock; /* serializes register access */
+ };
+ 
+ struct sprd_iommu_domain {
+@@ -278,7 +281,8 @@ static void sprd_iommu_cleanup(struct sprd_iommu_domain *dom)
+ 		return;
+ 
+ 	if (pm_runtime_get_if_in_use(dom->sdev->dev) > 0) {
+-		sprd_iommu_hw_en(dom->sdev, false);
++		scoped_guard(spinlock_irqsave, &dom->sdev->lock)
++			sprd_iommu_hw_en(dom->sdev, false);
+ 		pm_runtime_put(dom->sdev->dev);
+ 	}
+ 	dom->sdev->dom = NULL;
+@@ -299,6 +303,8 @@ static void sprd_iommu_domain_free(struct iommu_domain *domain)
+ static void sprd_iommu_hw_init(struct sprd_iommu_device *sdev,
+ 			       struct sprd_iommu_domain *dom)
+ {
++	lockdep_assert_held(&sdev->lock);
++
+ 	/*
+ 	 * One sprd IOMMU serves one client device only, disabled it before
+ 	 * configure mapping table to avoid access conflict in case other
+@@ -332,7 +338,8 @@ static int sprd_iommu_attach_device(struct iommu_domain *domain,
+ 
+ 	sdev->dom = dom;
+ 	if (pm_runtime_get_if_in_use(sdev->dev) > 0) {
+-		sprd_iommu_hw_init(sdev, dom);
++		scoped_guard(spinlock_irqsave, &sdev->lock)
++			sprd_iommu_hw_init(sdev, dom);
+ 		pm_runtime_put(sdev->dev);
+ 	}
+ 
+@@ -405,7 +412,8 @@ static int sprd_iommu_sync_map(struct iommu_domain *domain,
+ 	struct sprd_iommu_domain *dom = to_sprd_domain(domain);
+ 
+ 	if (dom->sdev && pm_runtime_get_if_in_use(dom->sdev->dev) > 0) {
+-		sprd_iommu_tlb_flush(dom->sdev);
++		scoped_guard(spinlock_irqsave, &dom->sdev->lock)
++			sprd_iommu_tlb_flush(dom->sdev);
+ 		pm_runtime_put(dom->sdev->dev);
+ 	}
+ 
+@@ -572,6 +580,7 @@ static int sprd_iommu_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, sdev);
+ 	sdev->dev = dev;
++	spin_lock_init(&sdev->lock);
+ 
+ 	ret = sprd_iommu_clk_enable(sdev);
+ 	if (ret)
+@@ -627,8 +636,10 @@ static int __maybe_unused sprd_iommu_runtime_suspend(struct device *dev)
+ {
+ 	struct sprd_iommu_device *sdev = dev_get_drvdata(dev);
+ 
+-	if (sdev->dom)
+-		sprd_iommu_hw_en(sdev, false);
++	scoped_guard(spinlock_irqsave, &sdev->lock) {
++		if (sdev->dom)
++			sprd_iommu_hw_en(sdev, false);
++	}
+ 
+ 	sprd_iommu_clk_disable(sdev);
+ 
+@@ -649,9 +660,11 @@ static int __maybe_unused sprd_iommu_runtime_resume(struct device *dev)
+ 		udelay(10);
+ 	}
+ 
+-	if (sdev->dom) {
+-		sprd_iommu_hw_init(sdev, sdev->dom);
+-		sprd_iommu_tlb_flush(sdev);
++	scoped_guard(spinlock_irqsave, &sdev->lock) {
++		if (sdev->dom) {
++			sprd_iommu_hw_init(sdev, sdev->dom);
++			sprd_iommu_tlb_flush(sdev);
++		}
+ 	}
+ 
+ 	return 0;

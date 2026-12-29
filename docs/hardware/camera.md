@@ -9,34 +9,48 @@ The stock file `/vendor/etc/sensor_config.xml` lists them:
 | --- | --- | --- | --- |
 | Rear, 8 MP | GC08A3 | 0x31 | Yes |
 | Rear, 8 MP | HI846 | 0x21 | Yes |
-| Rear, 8 MP | GC8034 | 0x37 | No |
-| Front, 5 MP | HI556 | 0x20 | Yes, with the wrong address 0x28 |
+| Rear, 8 MP | GC8034 | 0x37 | Yes |
+| Front, 5 MP | HI556 | 0x20 | Yes |
 | Front, 5 MP | GC5035 | 0x3f | No |
 
 The tested tablet has the GC8034 and the HI556.
 
+The rear camera has a GT9769 focus driver at address 0x0e.
+
 ## State
 
-The drivers for the camera interface and the image processor load and create 20 video devices.
-The device tree does not match the image sensors of the tested tablet, so the cameras do not work.
-Test modules found both image sensors, but no picture was captured yet.
+Both cameras deliver pictures.
+Applications need a libcamera with support for the camera interface and the image sensors, which is not in this repository yet.
+
+The kernel package contains the drivers.
+The measurements come from a test kernel with patches 0042 to 0056:
+
+| Test | Result |
+| --- | --- |
+| Rear camera, raw | 3264x2448 at 30 frames per second |
+| Rear camera with a patched libcamera and the GPU | 1280x960 at 30 frames per second |
+| Front camera, raw | 2592x1944 at 30 frames per second |
+| Focus | Autofocus of the patched libcamera works |
+
+Patches 0057 to 0060 are corrections for suspend, for the statistics, and for the focus motor at the end of a capture.
+With them, both cameras start and stop several times in a camera application, and lose their power afterwards.
+The cases that they correct are not tested.
 
 ## Findings
 
-- The kernel looks for GC08A3, HI846, and HI556 on I2C bus 6 at 0x31, 0x21, and 0x28.
-  This fails with error -5, no answer.
-- With a client at 0x20, the driver `hi556` finds the front image sensor.
-- The rear image sensor answers at 0x37 with the ID of the GC8034, `0x80` and `0x44` in the registers `0xf0` and `0xf1`.
-  Linux has no driver for it.
+- An access to the analog registers of the CSI receiver stops the bus when the camera clocks are off.
+  This stopped the tablet at the first capture.
+  The driver now enables the clocks first.
+- A reset of the camera interface clears the settings of its IOMMU, so the driver does not reset it as a whole.
 - The voltage register of `vddcamio`, `0x1828` of the power management chip, ignores all writes and reads 0.
   The driver takes this for 1.2 V. Both image sensors work with the supply as it is.
-- The first capture from the front image sensor stopped the tablet, which needed a forced restart.
+- Some captures of the test pattern of the front camera were shifted sideways.
   The cause is not known.
-- The `dw9714` focus driver binds at address 0x0c.
-  This does not show that the part exists, because the driver does not check it.
+  120 later starts did not show it.
+- The display reported `layer FIFO underflow` five times while the camera applications ran.
+  The cause is not known.
 
 ## Next Steps
 
-1. Find the cause of the stop during the capture.
-2. Correct the address of the HI556 in the device tree.
-3. Add a driver for the GC8034.
+1. Test that the tablet refuses to suspend during a capture.
+2. Find the cause of the `layer FIFO underflow`.

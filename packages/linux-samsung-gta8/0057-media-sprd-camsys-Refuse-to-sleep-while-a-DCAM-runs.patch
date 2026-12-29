@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 07:36:28 +0000
+Subject: [PATCH] media: sprd: camsys: Refuse to sleep while a DCAM runs
+
+On system sleep the IOMMU is always suspended, and the power domain goes
+off although the driver holds a reference. The driver did not stop the
+DCAM, so a transfer would lose its power. This also applies after a stop
+timeout, when the power must stay on.
+
+Refuse to sleep while a DCAM runs or is stuck. User space is frozen at that
+time, so no stream can start after the check.
+
+For the same reason do not allow to unbind the driver, and keep the module
+when a DCAM is stuck.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/camsys.c | 28 +++++++++++++++++++++
+ drivers/media/platform/sprd/camsys/dcam.c   |  4 ++-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/camsys.c b/drivers/media/platform/sprd/camsys/camsys.c
+index a100a32..727e4f4 100644
+--- a/drivers/media/platform/sprd/camsys/camsys.c
++++ b/drivers/media/platform/sprd/camsys/camsys.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/cleanup.h>
+ #include <linux/clk.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+@@ -430,6 +431,30 @@ static void sprd_camsys_remove(struct platform_device *pdev)
+ 	media_device_cleanup(&cs->mdev);
+ }
+ 
++/*
++ * Sleep takes away the power and the IOMMU, also while they are in use. This would
++ * stop the bus of the SoC during a transfer, so refuse to sleep. User space is
++ * frozen here, so no stream can start after the check.
++ */
++static int sprd_camsys_prepare(struct device *dev)
++{
++	struct sprd_camsys *cs = dev_get_drvdata(dev);
++
++	guard(mutex)(&cs->axi_lock);
++
++	if (cs->stuck || cs->running_dcams) {
++		dev_info(dev, "cannot sleep, a camera is %s\n",
++			 cs->stuck ? "stuck" : "in use");
++		return -EBUSY;
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops sprd_camsys_pm_ops = {
++	.prepare = pm_sleep_ptr(sprd_camsys_prepare),
++};
++
+ static const struct of_device_id sprd_camsys_of_match[] = {
+ 	{ .compatible = "sprd,ums512-camsys", .data = &ums512_camsys_info },
+ 	{ .compatible = "sprd,ums9230-camsys", .data = &ums9230_camsys_info },
+@@ -443,6 +468,9 @@ static struct platform_driver sprd_camsys_driver = {
+ 	.driver = {
+ 		.name = "sprd-camsys",
+ 		.of_match_table = sprd_camsys_of_match,
++		.pm = pm_sleep_ptr(&sprd_camsys_pm_ops),
++		/* A DCAM can be running, or stuck until the next restart. */
++		.suppress_bind_attrs = true,
+ 	},
+ };
+ 
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 7cb3965..d33c5a2 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -8,6 +8,7 @@
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
++#include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ #include <media/v4l2-device.h>
+@@ -88,7 +89,7 @@ static int sprd_dcam_s_power(struct v4l2_subdev *sd, int enable)
+ 
+ /*
+  * A loss of the clocks or of the power during a transfer stops the bus of the
+- * SoC. Hold references to both until the next restart.
++ * SoC. Hold references to both, and to the driver, until the next restart.
+  */
+ static void sprd_dcam_set_stuck(struct sprd_dcam *dcam)
+ {
+@@ -100,6 +101,7 @@ static void sprd_dcam_set_stuck(struct sprd_dcam *dcam)
+ 		return;
+ 
+ 	cs->stuck = true;
++	__module_get(THIS_MODULE);
+ 	pm_runtime_get_noresume(&cs->pdev->dev);
+ 	/* Both clocks are already on, so this only adds references. */
+ 	WARN_ON(clk_prepare_enable(cs->dcam_axi_clk));

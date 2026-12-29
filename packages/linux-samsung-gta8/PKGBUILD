@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=7
+pkgrel=8
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'
@@ -54,11 +54,45 @@ source=(
   0039-rpmsg-sprd-Find-the-channel-of-a-driver-that-is-alre.patch
   0040-gnss-sprd-Trace-the-frames-of-PMSYS.patch
   0041-gnss-sprd-Accept-assistance-data.patch
+  0042-media-sprd-camsys-Stop-the-pipeline-when-a-sub-devic.patch
+  0043-media-sprd-camsys-Wait-for-the-interrupt-handler-on-.patch
+  0044-media-sprd-camsys-Reset-a-DCAM-of-the-UMS512-only-wh.patch
+  0045-media-sprd-camsys-Bypass-the-unused-blocks-of-the-UM.patch
+  0046-arm64-dts-sprd-gta8-Correct-the-front-camera.patch
+  0047-dt-bindings-media-i2c-Add-GalaxyCore-GC8034.patch
+  0048-media-i2c-Add-a-driver-for-the-GalaxyCore-GC8034.patch
+  0049-arm64-dts-sprd-gta8-Add-the-GC8034-rear-camera-and-i.patch
+  0050-media-sprd-camsys-Limit-the-error-interrupts-of-the-.patch
+  0051-media-sprd-camsys-Keep-the-power-of-a-DCAM-that-stay.patch
+  0052-media-sprd-camsys-Map-the-DCAM-registers-before-requ.patch
+  0053-media-sprd-camsys-Unregister-the-LSC-video-device.patch
+  0054-media-sprd-camsys-Switch-the-CSI-clocks-on-before-th.patch
+  0055-media-i2c-hi556-Add-the-orientation-and-rotation-con.patch
+  0056-media-i2c-gc8034-Add-a-mode-with-2x2-binning.patch
+  0057-media-sprd-camsys-Refuse-to-sleep-while-a-DCAM-runs.patch
+  0058-media-sprd-camsys-Forget-the-next-statistics-buffer-.patch
+  0059-media-sprd-camsys-Finish-the-DMA-of-the-metadata-que.patch
+  0060-media-sprd-camsys-Do-not-park-a-lens-that-is-switche.patch
+  0061-dt-bindings-power-sprd-ums512-Add-the-VSP-domain.patch
+  0062-pmdomain-sprd-Add-domains-that-stay-off-at-boot.patch
+  0063-pmdomain-sprd-ums512-Add-the-VSP-domain.patch
+  0064-dt-bindings-reset-sprd-ums512-Add-the-VSP-resets.patch
+  0065-clk-sprd-ums512-Add-the-VSP-resets.patch
+  0066-iommu-sprd-Wait-for-the-clock-before-the-first-acces.patch
+  0067-iommu-sprd-Serialize-the-register-access.patch
+  0068-iommu-sprd-Write-the-page-table-before-the-TLB-flush.patch
+  0069-iommu-sprd-Add-an-option-to-fill-the-page-table.patch
+  0070-iommu-sprd-Let-a-client-reset-its-block-safely.patch
+  0071-arm64-dts-sprd-ums512-Add-the-VSP-and-its-IOMMU.patch
+  0072-dt-bindings-iommu-sprd-Add-sprd-fill-page-table.patch
+  0073-dt-bindings-media-Add-the-VSP-of-the-Unisoc-UMS512.patch
+  0074-media-sprd-Add-a-driver-for-the-VSP-video-decoder.patch
+  0075-arm64-dts-sprd-gta8-Enable-the-VSP.patch
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
   3f1b5f27fe33fb6b3def62f9604905e85c251b6d644638b4fc6b1eecc1143b01
-  04df0aa608ce80ac98f8873ad8d7a9f6b86bed2375913d1c178e2507f4a42006
+  520d5ee5c88cf38f4b5eaf7389f87925c29255bef08a51002d2097694d55d57d
   f07e8b93dffba3a0d274c0680cfaf4f0eaafed7b14da150e64770defca8962cd
   8a3cd36f99fe4bdbcef022fbe731fadd35bde7f10d97afe8d3164b140249535f
   a8c1c40d73dfdffd4b567b5913797a4c30192a4ac81e3c4cf4b677ee76f3b7f8
@@ -92,6 +126,40 @@ sha256sums=(
   3a05c6239346ec6e37e01d7bed2640a9f161cfaf599368bde539b5d3c35222e4
   80d9c7a5dff97711ac0cd89804276bba41c47647f4f10464015f65332cc695a5
   05cefc74a982194f76257b30549edb1fb05c7298e10a44ac5c0826b4d031ebaf
+  981b3a01625d4b52886f1fca8b30949c5dc956c3c9f5deff630c40bd3ec8657f
+  8596154c5efa20a17f250b84285c4e1dde492ec45aa875023eaab91068d47a42
+  0989c5161670fb735b2cbc8e7bde93180533b468a1eb1adbcaec3249ece152fb
+  e4c2ebf88b35a14da2add3a70a3ad00646656b5cc49f52c14432e7b1d3014e93
+  b1e2e12b29fcf05979e90cac9ac0e9134d8fb01c36107b5fa3e11c37676b4e52
+  228e99834e4936815f04b233176bb36869b855ea8d4c1eeac97aed65551132f1
+  3f3c2f88532ae0d9b22ac82cfe7607963227f621701869a9832fe2ef8e4bc3b0
+  4bef620350add399adc0a645747039ef20838c96bbf2caf809e326e71cbe7214
+  ba35af82f1ccd29db147fc5665a21ddb10b5fead1f0d147c361e56170f1e602f
+  1bf3e35d0ff7d854266b66ee55d622ae3c69da81b8deebfeec1f00672c77026b
+  de7ee8c450cc95acdcd0ed44ecf24061df58ed0ede7020f0b9d91d9171c30bfd
+  3e239c036d713050122202fbf9c3b08b49437ac385e53c1deda8dffc0a0955e5
+  47f33b8f3a8c1e75a145d9b3127789272461e4cb0bfd3c596212114bbf18045a
+  860e1d4c665b8bf35e8ed05e0027b920e355f68e37dad232449ed14b8c6327b8
+  f5c5da62637a17c1a2d5dc1899dceab95929ebc72de1ddf5a0753be309706d31
+  eb5956f3aa7b568a15fef18b9c64ca331db34ca2cbde3e98cf3c4481c35b48c7
+  f41c739db54146dce33792d0c83bab96fce0e8e2b0b388da9c26b50f50b2eb21
+  23980f80901fb9e580163dd81e8fc51f33718e484a5d5cd572e3b6bef6d4b2f0
+  2d07fec7bec8bf05353cb5d44999d488712d64fa8d308211e7291384f49f95da
+  1951342512f42930bea03ab4042a84adf7bd200a13d3d4e8179158add5608bf2
+  892100d1876e256713ae4f1e187e973793dfe18a8a1aadce5aba05f03f9a63ae
+  ffbbdddd653cd44eeabe6e2e3d4e96c37e4f2e306db5f77d14a3a74d09a9aa9c
+  2c709e77e0ce34a8356710bdb1a2e3e5045de27f2009e20b09084f29bfca672d
+  38bcd76b7ed347aea0fe394af27422b3cdd8f00a71219c8cae56b6af698bf783
+  54588bf6170cf696e0bb8b44344ba07f890c2af2a939f05d6469ed6b5f961205
+  8204762ce11bc0a0f346d72b6f1cb09d8f0ac8425b084dbd894872541c53e545
+  00ab38479d313033af3337f2d8b96a39f9f1abf3dfe63191cafc4578ea5897b9
+  83bb917f42379f1cb729d47b4e98c4312fa0d10774bcddd424926f5e16a44ca6
+  a8753a85f9847bc0f7db20ad9da0411aaa67138ef0469928a2c32181f3d1cff2
+  16a7a2fdf314b733b6269b487440a2d8503e7c418eac07bdf76c9c1e40ec3382
+  fda111976f285c6615afd63f478e29c3f251eaef75f6f0e0a6a13f5423f35f81
+  1fbbbbd23ec72782f554568c7c6bdcd415a8e6fc77b75d9cec66f86929faf27a
+  90d81c04c455b5b162f2d7e7c6058d926fb6af37c8dbfc3c6ae1a36c54d4d5a5
+  857ee85d50643298161877420e552ad1462be6315a5fc8dcbba736b8b9fbc558
 )
 
 export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname

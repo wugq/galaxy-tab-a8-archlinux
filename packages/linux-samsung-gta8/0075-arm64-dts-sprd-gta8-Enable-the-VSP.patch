@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 10:28:11 +0000
+Subject: [PATCH] arm64: dts: sprd: gta8: Enable the VSP
+
+The decoder has given correct pictures on the SM-X200.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+index cc82be6..edbcccd 100644
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -1041,10 +1041,18 @@ &iommu_isp {
+ 	status = "okay";
+ };
+ 
++&iommu_vsp {
++	status = "okay";
++};
++
+ &isp {
+ 	status = "okay";
+ };
+ 
++&vsp {
++	status = "okay";
++};
++
+ &camsys {
+ 	status = "okay";
+ 

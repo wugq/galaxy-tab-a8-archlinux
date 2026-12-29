@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:56 +0000
+Subject: [PATCH] media: sprd: camsys: Stop the pipeline when a sub-device
+ fails to start
+
+When the CSI receiver or the sensor failed to start, the capture node
+switched off the clocks and the power domain while the DCAM was still
+capturing with its interrupts enabled. An interrupt or a DMA access at
+that moment stops the bus.
+
+Stop the sub-devices that did start, and report which one failed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/capture.c | 141 ++++++++++---------
+ 1 file changed, 73 insertions(+), 68 deletions(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/capture.c b/drivers/media/platform/sprd/camsys/capture.c
+index 06a98ff..2ecc65c 100644
+--- a/drivers/media/platform/sprd/camsys/capture.c
++++ b/drivers/media/platform/sprd/camsys/capture.c
+@@ -221,56 +221,6 @@ static void sprd_cap_cancel_stream(struct sprd_capture_vdev *cap,
+ 	spin_unlock_irqrestore(&cap->buf_lock, flags);
+ }
+ 
+-static int sprd_cap_start_streaming(struct vb2_queue *q, unsigned int count)
+-{
+-	struct sprd_capture_vdev *cap = to_sprd_capture_vdev(q);
+-	struct video_device *vdev = &cap->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
+-	int ret;
+-
+-	ret = video_device_pipeline_alloc_start(vdev);
+-	if (ret < 0) {
+-		dev_err(q->dev, "failed to start media pipeline: %d\n", ret);
+-		goto err_flush;
+-	}
+-
+-	ret = v4l2_pipeline_pm_get(&vdev->entity);
+-	if (ret) {
+-		dev_err(q->dev, "failed to power up pipeline: %d\n", ret);
+-		goto err_stop;
+-	}
+-
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+-
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
+-
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
+-
+-		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+-		if (ret < 0 && ret != -ENOIOCTLCMD)
+-			goto err_pm_put;
+-	}
+-
+-	return 0;
+-
+-err_pm_put:
+-	v4l2_pipeline_pm_put(&vdev->entity);
+-err_stop:
+-	video_device_pipeline_stop(vdev);
+-err_flush:
+-	sprd_cap_cancel_stream(cap, VB2_BUF_STATE_QUEUED);
+-	return ret;
+-}
+-
+ static void sprd_cap_park_ancillary_lenses(struct media_device *mdev,
+ 					   struct media_entity *entity)
+ {
+@@ -312,36 +262,91 @@ static void sprd_cap_park_ancillary_lenses(struct media_device *mdev,
+ 	}
+ }
+ 
+-static void sprd_cap_stop_streaming(struct vb2_queue *q)
++/* Get the sub-device that feeds the first pad of an entity. */
++static struct v4l2_subdev *sprd_cap_source_subdev(struct media_entity *entity)
+ {
+-	struct sprd_capture_vdev *cap = to_sprd_capture_vdev(q);
+-	struct video_device *vdev = &cap->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
+-	int ret;
++	struct media_pad *pad = &entity->pads[0];
+ 
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
++	if (!(pad->flags & MEDIA_PAD_FL_SINK))
++		return NULL;
+ 
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
++	pad = media_pad_remote_pad_first(pad);
++	if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++		return NULL;
+ 
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
++	return media_entity_to_v4l2_subdev(pad->entity);
++}
++
++/* Stop the sub-devices of the pipeline up to, but not including, @end. */
++static void sprd_cap_stop_subdevs(struct sprd_capture_vdev *cap,
++				  struct v4l2_subdev *end)
++{
++	struct video_device *vdev = &cap->vdev;
++	struct v4l2_subdev *subdev;
++	int ret;
+ 
++	for (subdev = sprd_cap_source_subdev(&vdev->entity);
++	     subdev && subdev != end;
++	     subdev = sprd_cap_source_subdev(&subdev->entity)) {
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+ 		if (ret < 0 && ret != -ENOIOCTLCMD)
+ 			dev_err(cap->queue.dev,
+ 				"subdev %s failed to stop: %d\n", subdev->name,
+ 				ret);
+ 
+-		sprd_cap_park_ancillary_lenses(vdev->v4l2_dev->mdev, entity);
++		sprd_cap_park_ancillary_lenses(vdev->v4l2_dev->mdev,
++					       &subdev->entity);
+ 	}
++}
++
++static int sprd_cap_start_streaming(struct vb2_queue *q, unsigned int count)
++{
++	struct sprd_capture_vdev *cap = to_sprd_capture_vdev(q);
++	struct video_device *vdev = &cap->vdev;
++	struct v4l2_subdev *subdev;
++	int ret;
++
++	ret = video_device_pipeline_alloc_start(vdev);
++	if (ret < 0) {
++		dev_err(q->dev, "failed to start media pipeline: %d\n", ret);
++		goto err_flush;
++	}
++
++	ret = v4l2_pipeline_pm_get(&vdev->entity);
++	if (ret) {
++		dev_err(q->dev, "failed to power up pipeline: %d\n", ret);
++		goto err_stop;
++	}
++
++	for (subdev = sprd_cap_source_subdev(&vdev->entity); subdev;
++	     subdev = sprd_cap_source_subdev(&subdev->entity)) {
++		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
++		if (ret < 0 && ret != -ENOIOCTLCMD) {
++			dev_err(q->dev, "subdev %s failed to start: %d\n",
++				subdev->name, ret);
++			goto err_stop_subdevs;
++		}
++	}
++
++	return 0;
++
++err_stop_subdevs:
++	/* The DCAM must not run when its clocks and its power go off. */
++	sprd_cap_stop_subdevs(cap, subdev);
++	v4l2_pipeline_pm_put(&vdev->entity);
++err_stop:
++	video_device_pipeline_stop(vdev);
++err_flush:
++	sprd_cap_cancel_stream(cap, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void sprd_cap_stop_streaming(struct vb2_queue *q)
++{
++	struct sprd_capture_vdev *cap = to_sprd_capture_vdev(q);
++	struct video_device *vdev = &cap->vdev;
++
++	sprd_cap_stop_subdevs(cap, NULL);
+ 
+ 	v4l2_pipeline_pm_put(&vdev->entity);
+ 	video_device_pipeline_stop(vdev);

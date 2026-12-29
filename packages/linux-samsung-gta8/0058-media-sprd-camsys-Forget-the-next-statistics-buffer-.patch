@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 08:52:18 +0000
+Subject: [PATCH] media: sprd: camsys: Forget the next statistics buffer when
+ switched off
+
+When all statistics were switched off, the buffer for the next frame stayed
+in place. It became the present buffer again for each frame, and was given
+back to videobuf2 each time.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/stats.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/sprd/camsys/stats.c b/drivers/media/platform/sprd/camsys/stats.c
+index 0e0d3c5..84863b5 100644
+--- a/drivers/media/platform/sprd/camsys/stats.c
++++ b/drivers/media/platform/sprd/camsys/stats.c
+@@ -263,9 +263,8 @@ sprd_stats_next_frame(struct sprd_stats_vdev *stats)
+ 		buf->blocks_pending = stats->blocks_enabled;
+ 	}
+ 
+-	stats->next_buf = buf;
+-
+ out:
++	stats->next_buf = buf;
+ 	spin_unlock_irqrestore(&stats->buf_lock, flags);
+ 
+ 	return buf;

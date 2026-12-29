@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] dt-bindings: reset: sprd: ums512: Add the VSP resets
+
+The video decoder has two resets in the AP AHB registers.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include/dt-bindings/reset/sprd,ums512-reset.h | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/include/dt-bindings/reset/sprd,ums512-reset.h b/include/dt-bindings/reset/sprd,ums512-reset.h
+index c2519b3..431fff0 100644
+--- a/include/dt-bindings/reset/sprd,ums512-reset.h
++++ b/include/dt-bindings/reset/sprd,ums512-reset.h
+@@ -6,6 +6,10 @@
+ #ifndef __DT_BINDINGS_SPRD_UMS512_RESET_H
+ #define __DT_BINDINGS_SPRD_UMS512_RESET_H
+ 
++/* AP AHB resets */
++#define RESET_AP_AHB_VSP_GLOBAL_SOFT_RST	0
++#define RESET_AP_AHB_VSP_SOFT_RST		1
++
+ /* MM AHB resets */
+ #define RESET_MM_AHB_CKG_SOFT_RST		0
+ #define RESET_MM_AHB_JPG_SOFT_RST		1

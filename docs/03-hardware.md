@@ -56,8 +56,9 @@ Some names link to a page with details.
 | [Speakers](hardware/audio.md) | 4 Awinic AW88266 | `aw88261` | Works |
 | [Microphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Works |
 | [Headphones](hardware/audio.md) | SC2730 | `sc2730-audio-codec` | Untested |
-| Video decoder | | | Unsupported |
-| [Front and rear camera](hardware/camera.md) | | | Unsupported |
+| [Video decoder](hardware/video-decoder.md) | UMS512 VSP | `sprd-vsp` | Works |
+| [Rear camera](hardware/camera.md) | GalaxyCore GC8034, 8 MP | `gc8034`, `sprd-camsys` | Works |
+| [Front camera](hardware/camera.md) | Hynix HI556, 5 MP | `hi556`, `sprd-camsys` | Works |
 
 ## 3.6. Sensors
 

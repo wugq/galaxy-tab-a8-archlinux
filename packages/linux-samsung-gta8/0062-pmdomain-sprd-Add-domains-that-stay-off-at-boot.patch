@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:32 +0000
+Subject: [PATCH] pmdomain: sprd: Add domains that stay off at boot
+
+The driver switches all domains on at boot, and tells genpd that they are
+off. A domain that no device uses then stays on.
+
+Add a flag for domains that keep their state if they are off. A client of
+such a domain accesses registers right after the power-on, and without
+power the access would hang the system. So make a timeout an error for
+these domains. The others behave as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/pmdomain/sprd/pm-domains.c | 27 ++++++++++++++++++++++-----
+ drivers/pmdomain/sprd/pm-domains.h |  2 ++
+ 2 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/pmdomain/sprd/pm-domains.c b/drivers/pmdomain/sprd/pm-domains.c
+index d743ba2..bc86489 100644
+--- a/drivers/pmdomain/sprd/pm-domains.c
++++ b/drivers/pmdomain/sprd/pm-domains.c
+@@ -33,7 +33,7 @@ struct sprd_pmu {
+ 
+ #define to_sprd_pmu_domain(gpd) container_of(gpd, struct sprd_pmu_domain, genpd)
+ 
+-static void sprd_pmu_wait_status(struct sprd_pmu_domain *pd, u32 expected_state)
++static int sprd_pmu_wait_status(struct sprd_pmu_domain *pd, u32 expected_state)
+ {
+ 	u32 mask = pd->data->pwr_status_mask;
+ 	u32 target, val = 0;
+@@ -41,7 +41,7 @@ static void sprd_pmu_wait_status(struct sprd_pmu_domain *pd, u32 expected_state)
+ 
+ 	if (!mask) {
+ 		msleep(50);
+-		return;
++		return 0;
+ 	}
+ 
+ 	target = (expected_state << __ffs(mask)) & mask;
+@@ -51,12 +51,15 @@ static void sprd_pmu_wait_status(struct sprd_pmu_domain *pd, u32 expected_state)
+ 		dev_warn(pd->pmu->dev,
+ 			 "domain '%s' timed out waiting for state 0x%x (status=0x%08x)\n",
+ 			 pd->data->name, expected_state, val);
++
++	return ret;
+ }
+ 
+ static int sprd_pmu_power_on(struct generic_pm_domain *genpd)
+ {
+ 	struct sprd_pmu_domain *pd = to_sprd_pmu_domain(genpd);
+ 	struct sprd_pmu *pmu = pd->pmu;
++	int ret;
+ 
+ 	if (SPRD_PD_CAPS(pd, SPRD_PD_SHUTDOWN))
+ 		regmap_write(pmu->base, pd->data->pd_cfg_offs + 0x2000,
+@@ -67,9 +70,10 @@ static int sprd_pmu_power_on(struct generic_pm_domain *genpd)
+ 		regmap_write(pmu->base, pd->data->force_deep_sleep_offs + 0x2000,
+ 			     pd->data->force_deep_sleep_mask);
+ 
+-	sprd_pmu_wait_status(pd, SPRD_PMU_PWR_STATUS_ON);
++	ret = sprd_pmu_wait_status(pd, SPRD_PMU_PWR_STATUS_ON);
+ 
+-	return 0;
++	/* A register access without power would hang the system. */
++	return SPRD_PD_CAPS(pd, SPRD_PD_KEEP_OFF) ? ret : 0;
+ }
+ 
+ static int sprd_pmu_power_off(struct generic_pm_domain *genpd)
+@@ -165,6 +169,17 @@ static int sprd_pmu_park_idle_sp_sys(struct sprd_pmu *pmu)
+ 	return 0;
+ }
+ 
++static bool sprd_pmu_domain_is_off(struct sprd_pmu_domain *pd)
++{
++	u32 mask = pd->data->pwr_status_mask;
++	u32 val;
++
++	if (regmap_read(pd->pmu->base, pd->data->pwr_status_offs, &val))
++		return false;
++
++	return (val & mask) >> __ffs(mask) == SPRD_PMU_PWR_STATUS_OFF;
++}
++
+ static struct
+ generic_pm_domain *sprd_pmu_add_one_domain(struct sprd_pmu *pmu, struct device_node *node)
+ {
+@@ -215,7 +230,9 @@ generic_pm_domain *sprd_pmu_add_one_domain(struct sprd_pmu *pmu, struct device_n
+ 	 * software.  The unused domains will be switched off during
+ 	 * late_init time.
+ 	 */
+-	ret = sprd_pmu_power_on(&pd->genpd);
++	ret = 0;
++	if (!SPRD_PD_CAPS(pd, SPRD_PD_KEEP_OFF) || !sprd_pmu_domain_is_off(pd))
++		ret = sprd_pmu_power_on(&pd->genpd);
+ 	if (ret < 0) {
+ 		dev_err(pmu->dev, "%pOF: failed to power on domain: %d\n",
+ 			node, ret);
+diff --git a/drivers/pmdomain/sprd/pm-domains.h b/drivers/pmdomain/sprd/pm-domains.h
+index 805abc0..d580635 100644
+--- a/drivers/pmdomain/sprd/pm-domains.h
++++ b/drivers/pmdomain/sprd/pm-domains.h
+@@ -6,6 +6,8 @@
+ #define SPRD_PD_ALWAYS_ON		BIT(0)
+ #define SPRD_PD_SHUTDOWN		BIT(1)
+ #define SPRD_PD_ACTIVE_WAKEUP		BIT(2)
++/* Stays off at boot, and a failure to switch it on is an error */
++#define SPRD_PD_KEEP_OFF		BIT(3)
+ #define SPRD_PD_CAPS(_pd, _x)		((_pd)->data->caps & (_x))
+ 
+ #define SPRD_PMU_AUTO_SHUTDOWN_MASK	BIT(24)

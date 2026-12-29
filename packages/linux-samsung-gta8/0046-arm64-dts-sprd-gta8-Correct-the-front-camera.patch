@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:58 +0000
+Subject: [PATCH] arm64: dts: sprd: gta8: Correct the front camera
+
+The HI556 answers at 0x20, not at 0x28.
+
+Add its orientation and rotation, too. The camera configuration of the
+original system gives 90 degrees for the rear cameras and 270 degrees for
+the front cameras. It counts in the other direction: the rear cameras are
+right with a rotation of 270, so the front camera needs 90.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+index 1fc9678..864f44e 100644
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -403,9 +403,9 @@ rear_gc08a3_ep: endpoint {
+ 				};
+ 			};
+ 
+-			camera@28 {
++			camera@20 {
+ 				compatible = "hynix,hi556";
+-				reg = <0x28>;
++				reg = <0x20>;
+ 				clocks = <&mm_gate CLK_MM_SENSOR1_EB>;
+ 				clock-names = "clk";
+ 				assigned-clocks = <&mm_clk CLK_SENSOR1>;
+@@ -415,6 +415,8 @@ camera@28 {
+ 				avdd-supply = <&vddcama1>;
+ 				dvdd-supply = <&vddcamd1>;
+ 				reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_LOW>;
++				orientation = <0>;
++				rotation = <90>;
+ 
+ 				port {
+ 					front_hi556_ep: endpoint {

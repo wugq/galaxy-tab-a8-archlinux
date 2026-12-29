@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 10:28:09 +0000
+Subject: [PATCH] dt-bindings: iommu: sprd: Add sprd,fill-page-table
+
+The video decoder of the UMS512 reads ahead of its bitstream. An access
+without a mapping hangs its bus.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Documentation/devicetree/bindings/iommu/sprd,iommu.yaml | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/iommu/sprd,iommu.yaml b/Documentation/devicetree/bindings/iommu/sprd,iommu.yaml
+index 1381881..d7ec588 100644
+--- a/Documentation/devicetree/bindings/iommu/sprd,iommu.yaml
++++ b/Documentation/devicetree/bindings/iommu/sprd,iommu.yaml
+@@ -42,6 +42,13 @@ properties:
+       Start address and size of the virtual address region used by the master
+       device. Only needed if there are specific requirements.
+ 
++  sprd,fill-page-table:
++    type: boolean
++    description:
++      The master device can access addresses without a mapping and hangs when
++      such an access fails. All unused entries of the page table have to
++      point to an unused page.
++
+ required:
+   - compatible
+   - reg

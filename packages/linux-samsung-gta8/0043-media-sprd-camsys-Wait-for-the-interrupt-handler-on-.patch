@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Mon, 28 Dec 2026 10:36:57 +0000
+Subject: [PATCH] media: sprd: camsys: Wait for the interrupt handler on stop
+
+The handler of the DCAM can still run on another CPU when the stream is
+stopped. It reads registers, which hangs the SoC once the clocks and the
+power domain are off. Wait for it before the reset is asserted.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/media/platform/sprd/camsys/dcam.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/media/platform/sprd/camsys/dcam.c b/drivers/media/platform/sprd/camsys/dcam.c
+index 7a6d509..bdbb003 100644
+--- a/drivers/media/platform/sprd/camsys/dcam.c
++++ b/drivers/media/platform/sprd/camsys/dcam.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/delay.h>
++#include <linux/interrupt.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
+ #include <media/v4l2-device.h>
+@@ -121,6 +122,12 @@ static int sprd_dcam_s_stream(struct v4l2_subdev *sd, int enable)
+ 	} else {
+ 		dcam->hw->stop(dcam);
+ 
++		/*
++		 * The handler reads registers. It must not run any more when
++		 * the reset is asserted and the clocks go off.
++		 */
++		synchronize_irq(dcam->irq);
++
+ 		reset_control_assert(dcam->reset);
+ 	}
+ 
