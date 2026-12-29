@@ -2,7 +2,7 @@
 
 pkgname=foliate-pdfjs
 pkgver=3.3.0
-pkgrel=5
+pkgrel=6
 pkgdesc='E-book reader Foliate with zoomable PDF.js pages'
 arch=(any)
 url='https://johnfactotum.github.io/foliate/'
@@ -47,6 +47,7 @@ source=(
   14-lookup.patch
   15-selection-menu.patch
   16-highlight-menu.patch
+  17-library-home.patch
   LICENSE.fflate
   LICENSE.zip.js
 )
@@ -68,6 +69,7 @@ sha256sums=(
   548414c123e4352908aa2bcdd4748a9aa8a4bfbee69526a0ba987d18bc23cb2a
   29197a2324819bbe2e70564f7125fc462d563cf162340ea9330999b7a679cabe
   bce628b4441edaac2829dbfc8a5fa5e2bcd07169baa4dbec62f4e9df41c4539d
+  f58af91754047c1d38fa5176b85ecf43b2e8b7bb1cfb043eb3834d34a0dcf8c6
   805f6cb28bb8b6d3a0badd83c93bccd9671fa01a3b4b92b7042b0743325ac243
   1b7ebc8d7889ed25491484ab2b102370742ca6c0b26650a0c62cc2269b579b84
 )

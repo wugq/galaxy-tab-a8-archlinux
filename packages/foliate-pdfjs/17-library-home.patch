@@ -1,0 +1,170 @@
+A library page without catalogs, and with the last book on top
+
+The code is in a file of its own, so that a new version of Foliate needs few
+changes here. The catalogs stay in library.js, but nothing shows them.
+
+diff --git a/src/gresource.xml b/src/gresource.xml
+index 4b88291..a734656 100644
+--- a/src/gresource.xml
++++ b/src/gresource.xml
+@@ -8,6 +8,7 @@
+     <file>data.js</file>
+     <file>format.js</file>
+     <file>image-viewer.js</file>
++    <file>library-home.js</file>
+     <file>library.js</file>
+     <file>navbar.js</file>
+     <file>search.js</file>
+diff --git a/src/library-home.js b/src/library-home.js
+new file mode 100644
+index 0000000..4958ad6
+--- /dev/null
++++ b/src/library-home.js
+@@ -0,0 +1,127 @@
++// A library page without the sidebar of catalogs, and with the last book on top.
++// Everything is here, so that library.js needs only the call of this function.
++import Gtk from 'gi://Gtk'
++import Adw from 'gi://Adw'
++import Gdk from 'gi://Gdk'
++import Gio from 'gi://Gio'
++import Pango from 'gi://Pango'
++import { gettext as _ } from 'gettext'
++import * as utils from './utils.js'
++import * as format from './format.js'
++import { formatLanguageMap, formatAuthors } from './book-info.js'
++
++const css = `
++.library-home .book-image-frame, .continue-card .cover {
++    border: none;
++    border-radius: 6px;
++    box-shadow: 0 0 0 1px alpha(currentColor, .1), 0 1px 3px alpha(black, .25),
++        0 4px 12px alpha(black, .12);
++}
++.library-home gridview { padding: 6px 18px 24px 18px; }
++.library-home .book-image-frame { min-width: 140px; }
++.continue-card {
++    padding: 14px;
++    border-radius: 16px;
++}
++.continue-card progressbar > trough,
++.continue-card progressbar > trough > progress { min-height: 6px; }
++`
++
++const descendants = function* (widget) {
++    for (let x = widget.get_first_child(); x; x = x.get_next_sibling()) {
++        yield x
++        yield* descendants(x)
++    }
++}
++
++const label = (params, ...classes) => utils.addClass(new Gtk.Label({
++    xalign: 0,
++    ellipsize: Pango.EllipsizeMode.END,
++    ...params,
++}), ...classes)
++
++const makeCard = () => {
++    const cover = utils.addClass(new Gtk.Picture({
++        overflow: Gtk.Overflow.HIDDEN,
++    }), 'cover')
++    // a picture alone takes its full size
++    const clamp = new Adw.Clamp({
++        child: cover,
++        maximum_size: 80,
++        tightening_threshold: 80,
++        valign: Gtk.Align.CENTER,
++    })
++    const title = label({ wrap: true, lines: 2 }, 'title-3')
++    const author = label({}, 'dim-label')
++    const bar = new Gtk.ProgressBar({ hexpand: true, valign: Gtk.Align.CENTER })
++    const percent = label({}, 'caption', 'dim-label', 'numeric')
++    const progress = new Gtk.Box({ spacing: 12, margin_top: 9 })
++    progress.append(bar)
++    progress.append(percent)
++    const text = new Gtk.Box({
++        orientation: Gtk.Orientation.VERTICAL,
++        spacing: 3,
++        valign: Gtk.Align.CENTER,
++        hexpand: true,
++    })
++    const heading = label({ label: _('Continue Reading') }, 'caption-heading', 'accent')
++    for (const x of [heading, title, author, progress]) text.append(x)
++    const box = new Gtk.Box({ spacing: 18 })
++    box.append(clamp)
++    box.append(text)
++    const button = utils.addClass(new Gtk.Button({
++        child: box,
++        margin_start: 24,
++        margin_end: 24,
++        margin_top: 6,
++        margin_bottom: 6,
++    }), 'card', 'continue-card')
++    const update = ({ metadata, progress: p }, pixbuf) => {
++        clamp.visible = Boolean(pixbuf)
++        cover.paintable = pixbuf ? Gdk.Texture.new_for_pixbuf(pixbuf) : null
++        title.label = formatLanguageMap(metadata?.title) ?? ''
++        author.label = formatAuthors(metadata) ?? ''
++        author.visible = Boolean(author.label)
++        const fraction = p?.[1] ? (p[0] + 1) / (p[1] + 1) : null
++        progress.visible = fraction != null
++        bar.fraction = fraction ?? 0
++        percent.label = format.percent(fraction)
++    }
++    return { button, update }
++}
++
++export const setupHome = (library, books) => {
++    const provider = new Gtk.CssProvider()
++    provider.load_from_string(css)
++    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(),
++        provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
++    library.add_css_class('library-home')
++
++    // the page without the sidebar
++    library._split_view.content = null
++    library._breakpoint_bin.child = library._main_stack
++    const page = library._library_toolbar_view
++    for (const x of descendants(page)) {
++        if (x.icon_name === 'sidebar-show-symbolic') x.visible = false
++        // the main menu was in the sidebar
++        if (x instanceof Gtk.MenuButton && x.icon_name === 'view-more-symbolic') {
++            const menu = new Gio.Menu()
++            menu.append(_('Fullscreen'), 'win.fullscreened')
++            menu.append(_('About Foliate'), 'app.about')
++            x.menu_model.append_section(null, menu)
++        }
++    }
++
++    const { button, update } = makeCard()
++    page.add_top_bar(button)
++    const refresh = () => {
++        const file = books.get_item(0)
++        const data = file ? books.readFile(file) : null
++        button.visible = Boolean(data) && !library._search_bar.search_mode_enabled
++        if (data) update(data, books.readCover(data.metadata?.identifier))
++    }
++    button.connect('clicked', () => library.root.openFile(books.getBook(books.get_item(0))))
++    books.connect('items-changed', refresh)
++    library._search_bar.connect('notify::search-mode-enabled', refresh)
++    refresh()
++}
+diff --git a/src/library.js b/src/library.js
+index 38e0ab0..e77e4b9 100644
+--- a/src/library.js
++++ b/src/library.js
+@@ -12,6 +12,7 @@ import * as utils from './utils.js'
+ import * as format from './format.js'
+ import { exportAnnotations } from './annotations.js'
+ import { formatLanguageMap, formatAuthors, makeBookInfoWindow } from './book-info.js'
++import { setupHome } from './library-home.js'
+ 
+ import WebKit from 'gi://WebKit'
+ import { WebView } from './webview.js'
+@@ -909,6 +910,7 @@ export const Library = GObject.registerClass({
+ 
+         this.insert_action_group('library', this._books_view.actionGroup)
+         this.insert_action_group('catalog', this._opds_view.actionGroup)
++        setupHome(this, books)
+     }
+     #addCatalog(url) {
+         this._sidebar_list_box.select_row(null)
