@@ -95,14 +95,15 @@ The AI agents Claude, Codex, and Grok took part in it.
 ## License
 
 The files of this repository are under the MIT license, see [LICENSE](LICENSE), unless the file or its package names another one.
-The patches have the licenses of the software that they change:
+The patches have the licenses of the software that they change.
+Some files of that software have other licenses, which its `PKGBUILD` lists:
 
 | Patches | License |
 | --- | --- |
 | `packages/linux-samsung-gta8` | [GPL-2.0](LICENSES/GPL-2.0-only.txt) |
 | `packages/libva-driver-samsung-gta8` | GPL-3.0 or later, see its [COPYING](packages/libva-driver-samsung-gta8/COPYING) |
-| `packages/libcamera-gta8` | [LGPL-2.1 or later](LICENSES/LGPL-2.1-or-later.txt) |
-| `packages/plasma-camera-gta8` | GPL-3.0 or later |
+| `packages/libcamera-gta8` | [LGPL-2.1 or later](LICENSES/LGPL-2.1-or-later.txt), the new tuning files CC0-1.0 |
+| `packages/plasma-camera-gta8` | GPL-3.0 or later, the new files [GPL-2.0](LICENSES/GPL-2.0-only.txt) or later |
 | `packages/foliate-pdfjs` | GPL-3.0 or later |
 
 `tools/extract-firmware.sh` takes the other firmware from the user's own firmware package.
