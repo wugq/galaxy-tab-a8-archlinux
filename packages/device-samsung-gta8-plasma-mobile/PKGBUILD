@@ -4,7 +4,7 @@
 # UID 1000 and locks the screen, so the PIN on the lock screen is the login.
 
 pkgname=device-samsung-gta8-plasma-mobile
-pkgver=9
+pkgver=10
 pkgrel=1
 pkgdesc='Plasma Mobile settings for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -21,6 +21,12 @@ depends=(
   python
   rtkit
   udisks2
+)
+backup=(
+  etc/geoclue/conf.d/90-samsung-gta8.conf
+  etc/xdg/kscreenlockerrc
+  etc/xdg/kwinoutputconfig.json
+  etc/xdg/powerdevilrc
 )
 options=(!debug)
 

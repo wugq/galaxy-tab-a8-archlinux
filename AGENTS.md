@@ -42,6 +42,9 @@ They apply to every change, by people and AI agents alike.
      increases `pkgrel`, or `pkgver` for the `device-*` packages.
    - A package of Arch Linux with our patches has its own name, such as `libcamera-gta8`,
      with `provides` and `conflicts` for the original. An update then does not replace it.
+   - Settings do not replace those of the user: install defaults in `/etc/xdg` or a `.d`
+     directory with only the lines that differ, list files in `/etc` in `backup`, and
+     change single keys, not whole files.
    - Kernel patches follow the kernel's rules: one change each, clean in `checkpatch.pl`.
    - Comments explain why, not what.
    - Everything written in the documents is tested or verified. What readers know

@@ -5,7 +5,7 @@
 # audio (*.rules, sprd-bt*, ucm-*) come from there.
 
 pkgname=device-samsung-gta8
-pkgver=12
+pkgver=13
 pkgrel=1
 pkgdesc='Device support for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
@@ -28,7 +28,14 @@ depends=(
   wireless-regdb
   zram-generator
 )
-backup=(etc/machine-info etc/samsung-gta8/boot.conf)
+backup=(
+  etc/machine-info
+  etc/mkinitcpio.conf.d/samsung-gta8.conf
+  etc/mkinitcpio.d/linux-samsung-gta8.preset
+  etc/pulse/default.pa.d/samsung-gta8.pa
+  etc/samsung-gta8/boot.conf
+  etc/ssh/sshd_config.d/10-gta8-sshd.conf
+)
 options=(!strip !debug)
 
 source=(
