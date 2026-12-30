@@ -36,6 +36,11 @@ With the patches, 200 restarts of playback and 50 restarts of recording pass on 
 
 The image uses PulseAudio for audio, as the Nura image of librehat does.
 
+The image sets the speaker amplifiers to -5 dB, in `ucm-HiFi.conf`.
+The setting of librehat is -10 dB, which was too quiet for films at full volume.
+The amplifier data of Samsung has 0 dB, but the stock system can process the sound before the amplifiers, and Linux does not.
+At -5 dB, a film at full volume had no audible distortion.
+
 About the missing interrupt:
 
 - The counter of `sprd_dma` in `/proc/interrupts` stays at 0 during playback, while the DMA position advances at the correct rate.
