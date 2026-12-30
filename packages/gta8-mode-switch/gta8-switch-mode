@@ -1,6 +1,8 @@
 #!/bin/bash
 # Let the user choose the tablet or the desktop mode, then restart the tablet.
 # An application with unsaved work can stop the restart.
+# In the desktop, also choose the input method, without a restart. This is the setting of
+# the page "Virtual Keyboard" in the System Settings.
 
 set -euo pipefail
 
@@ -14,6 +16,11 @@ choose() {
   fi
 }
 
+input_method() {
+  kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod \
+    "/usr/share/applications/$1.desktop"
+}
+
 # gta8-session sets this path for the desktop
 running=tablet
 if [[ ${XDG_CONFIG_DIRS:-} == *"/etc/xdg/gta8-desktop"* ]]; then
@@ -24,9 +31,25 @@ mkdir -p "$state"
 # A restart that an application stopped leaves its choice behind
 choose "$running"
 
+method=touch
+if [[ $(kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == *Fcitx5* ]]; then
+  method=fcitx
+fi
+
 status=0
-/usr/lib/qt6/bin/qml /usr/share/gta8-mode-switch/gta8-switch-mode.qml -- "$running" ||
-  status=$?
+while read -r line; do
+  case $line in
+    *'input-method: touch') input_method org.kde.plasma.keyboard ;;
+    *'input-method: fcitx') input_method org.fcitx.Fcitx5 ;;
+    'exit '*) status=${line#exit } ;;
+    *) echo "$line" >&2 ;;
+  esac
+done < <(
+  # Without a terminal, Qt writes to the journal
+  export QT_FORCE_STDERR_LOGGING=1
+  /usr/lib/qt6/bin/qml /usr/share/gta8-mode-switch/gta8-switch-mode.qml -- \
+    "$running" "$method" 2>&1 && echo 'exit 0' || echo "exit $?"
+)
 case $status in
   0) exit ;;
   10) choose tablet ;;

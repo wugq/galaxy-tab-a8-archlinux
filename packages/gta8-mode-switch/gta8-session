@@ -35,4 +35,8 @@ systemctl --user set-environment \
   QT_QUICK_CONTROLS_MOBILE=false QT_WAYLAND_DISABLE_WINDOWDECORATION=
 export QT_QUICK_CONTROLS_MOBILE=false
 export XDG_CONFIG_DIRS=/etc/xdg/gta8-desktop:/etc/xdg
+# The session starts with the lock screen, which needs the touch keyboard when no other one
+# is connected
+kwriteconfig6 --file kwinrc --group Wayland --key InputMethod \
+  /usr/share/applications/org.kde.plasma.keyboard.desktop || true
 exec /usr/bin/startplasma-wayland

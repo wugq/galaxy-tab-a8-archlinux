@@ -1,5 +1,7 @@
-// The window of gta8-switch-mode. The argument is the running mode, "tablet" or
-// "desktop". The exit status is the choice: 10 tablet, 11 desktop, 0 no change.
+// The window of gta8-switch-mode. The arguments are the running mode, "tablet" or
+// "desktop", and "fcitx" when Fcitx 5 is the input method. The exit status is the choice:
+// 10 tablet, 11 desktop, 0 no change. A line "input-method: touch" or "input-method: fcitx"
+// in the output is a choice of the input method.
 
 import QtQuick
 import QtQuick.Controls as Controls
@@ -10,11 +12,12 @@ Kirigami.ApplicationWindow {
     id: window
 
     readonly property bool inDesktop: Qt.application.arguments.includes("desktop")
+    property bool inFcitx: Qt.application.arguments.includes("fcitx")
     property bool desktopChosen: inDesktop
 
     title: "Switch Mode"
     width: Kirigami.Units.gridUnit * 26
-    height: Kirigami.Units.gridUnit * 24
+    height: Kirigami.Units.gridUnit * (inDesktop ? 34 : 24)
     visible: true
     onClosing: Qt.exit(0)
 
@@ -75,6 +78,40 @@ Kirigami.ApplicationWindow {
                 Accessible.description: "Plasma desktop, for a keyboard and a mouse"
                 onClicked: window.desktopChosen = true
             }
+
+            // Only the desktop has a choice. It applies at once, and the window stays.
+            ColumnLayout {
+                visible: window.inDesktop
+                spacing: Kirigami.Units.largeSpacing
+
+                Kirigami.Heading {
+                    Layout.topMargin: Kirigami.Units.largeSpacing
+                    level: 2
+                    text: "Keyboard"
+                }
+                Mode {
+                    text: "Touch keyboard"
+                    icon.name: "input-keyboard-virtual"
+                    running: !window.inFcitx
+                    checked: running
+                    Accessible.description: "Keys on the screen"
+                    onClicked: {
+                        window.inFcitx = false;
+                        console.warn("input-method: touch");
+                    }
+                }
+                Mode {
+                    text: "Fcitx 5"
+                    icon.name: "input-keyboard"
+                    running: window.inFcitx
+                    checked: running
+                    Accessible.description: "Chinese with a real keyboard. Without one, the screen cannot be unlocked."
+                    onClicked: {
+                        window.inFcitx = true;
+                        console.warn("input-method: fcitx");
+                    }
+                }
+            }
         }
 
         footer: Controls.ToolBar {
@@ -82,15 +119,15 @@ Kirigami.ApplicationWindow {
             contentItem: ColumnLayout {
                 Controls.Label {
                     Layout.fillWidth: true
-                    text: "The tablet restarts to switch. Save your work first."
+                    text: "The tablet restarts to change the mode. Save your work first."
                     wrapMode: Text.Wrap
                 }
                 RowLayout {
                     Layout.alignment: Qt.AlignRight
 
                     Controls.Button {
-                        text: "Cancel"
-                        icon.name: "dialog-cancel"
+                        text: "Close"
+                        icon.name: "dialog-close"
                         onClicked: Qt.exit(0)
                     }
                     Controls.Button {
