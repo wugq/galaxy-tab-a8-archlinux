@@ -18,7 +18,9 @@ choose() {
 
 input_method() {
   kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod \
-    "/usr/share/applications/$1.desktop"
+    "/usr/share/applications/$1.desktop" ||
+    # The window is still open, and its restart has to work
+    echo "The input method cannot be saved" >&2
 }
 
 # gta8-session sets this path for the desktop
