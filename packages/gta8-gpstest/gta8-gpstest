@@ -265,7 +265,8 @@ def main():
                 for line in lines:
                     receiver.line(line.decode("ascii", "replace").strip("\0\r "))
             if restart and not link:
-                asked = False
+                # Not while the question is still open
+                asked = opening is not None
             elif restart:
                 watch.unregister(link)
                 link.close()

@@ -3,7 +3,7 @@
 # A test program, which is not a part of the image.
 
 pkgname=gta8-gpstest
-pkgver=5
+pkgver=6
 pkgrel=1
 pkgdesc='Window with the messages and satellites of the GNSS receiver of the Samsung Galaxy Tab A8'
 arch=(any)
@@ -25,7 +25,7 @@ source=(
 )
 sha256sums=(
   c8864944c866f08a42ff178bb796457346d43a642ce586029851e99ff7299e9c
-  9c8d7e68f4be232e644629e00952452722cffaf566e9015445a02f49efd7d544
+  7f6843604bfa1696a38a6eae430eced1de1b8034773a9061f6a6fc46166bc661
   51911b08431bb850ecc0d7954e522740a6f9720996eb4589ea60d0019106502d
   2aac5dccb8ac64e711b762a254ebb497b8b6dc6a89b059aab1d287870ba3b860
   52fe4b1792303ecea15f057cb52b7636787b7fd9b3a9c8a8ad3ccf88384168bc
