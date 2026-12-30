@@ -60,7 +60,7 @@ They are not a part of the official Linux kernel, and its maintainers did not re
 | `packages/libcamera` | libcamera of Arch Linux ARM with the cameras of the tablet, not in the image |
 | `packages/libva-driver-samsung-gta8` | VA-API driver for the video decoder, not in the image |
 | `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver, not in the image |
-| `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, not in the image |
+| `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, with the maintainer's choices for the desktop, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/gta8-cameratest` | Test program for the cameras, not in the image |
 | `packages/foliate-pdfjs` | E-book reader Foliate with touch selection, and scrolling and highlights in PDF files, not in the image |

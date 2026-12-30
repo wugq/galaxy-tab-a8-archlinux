@@ -1,0 +1,3 @@
+# Show the Wubi code of a character that was found with Pinyin
+patch:
+  reverse_lookup/tips: 〔拼音→五笔〕

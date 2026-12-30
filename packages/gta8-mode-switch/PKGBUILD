@@ -3,9 +3,11 @@
 # The Plasma desktop as a second mode of plasma-mobile.service, for light
 # development. It works with touch, and better with a keyboard and a mouse. It is not a part
 # of the image. Its window restarts the tablet in the chosen mode.
+# This package also has the personal choices of the maintainer for the desktop, such as
+# Fcitx 5 with Rime for Chinese on a real keyboard.
 
 pkgname=gta8-mode-switch
-pkgver=5
+pkgver=6
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -14,10 +16,15 @@ license=(MIT)
 depends=(
   bash
   device-samsung-gta8-plasma-mobile
+  fcitx5
+  fcitx5-configtool
+  fcitx5-rime
   kirigami
   plasma-desktop
   plasma-keyboard
   qt6-declarative
+  rime-pinyin-simp
+  rime-wubi
 )
 optdepends=(
   'kate: editor that works with touch'
@@ -26,6 +33,7 @@ optdepends=(
 options=(!debug)
 source=(
   LICENSE
+  fcitx5-profile
   gta8-mode-switch.conf
   gta8-mode-switch.desktop
   gta8-session
@@ -34,17 +42,22 @@ source=(
   ksmserverrc
   kwinrc
   kwinrc-tablet
+  rime-default.custom.yaml
+  rime-wubi86.custom.yaml
 )
 sha256sums=(
   0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
+  1d3142c4831de8c2b2a5f9dddfab11f4ec21409f0975f60c8b4e8bd86602c3c0
   6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
   a955e7886c807563d89dc871046a1e98f068416d64f5877319f7cd177901148c
   785180c04c94499d0ccb5570eea96cca381cdbbd8f6de71d05b18fb3775317fd
   b5839576b7aa32285c880b5ced6637a49a6e9179bc1e42dcb2aab1070098d13e
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
-  217dadd422a2a4ded2536aab4182568a68002a58f3ededbcb7e4a5f9dcf44283
+  a4a032b4b065241dd9d9f57f21aabba157b0df6ec58108b267671ac493942de8
   03ed0ed46098c5c2863b3129510cbedb0fba84963f56072cf3d8770678dedcc0
+  d2a7d4563c670965800c5d293f81df27bcca97f6ed92d69dc567045cb33e0e84
+  dcb581308c9a517c3486a35ec86b66ca3500ad06b7fd8f7c4c548efa8049cb8f
 )
 
 package() {
@@ -57,5 +70,15 @@ package() {
   install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" ksmserverrc kwinrc
   # Only the tablet mode reads this one
   install -Dm644 kwinrc-tablet "$pkgdir/etc/xdg/gta8-tablet/kwinrc"
+
+  # Chinese input of the desktop. A file of the user in ~/.config/fcitx5 or
+  # ~/.local/share/fcitx5/rime replaces the one here.
+  install -Dm644 fcitx5-profile "$pkgdir/etc/xdg/gta8-desktop/fcitx5/profile"
+  install -Dm644 rime-default.custom.yaml "$pkgdir/usr/share/rime-data/default.custom.yaml"
+  install -Dm644 rime-wubi86.custom.yaml "$pkgdir/usr/share/rime-data/wubi86.custom.yaml"
+  # KWin starts Fcitx 5 in the desktop, and the tablet mode does not need it
+  install -d "$pkgdir/usr/lib/systemd/user"
+  ln -s /dev/null "$pkgdir/usr/lib/systemd/user/app-org.fcitx.Fcitx5@autostart.service"
+
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
 }
