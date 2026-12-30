@@ -30,6 +30,7 @@ With the packages of this repository, both cameras deliver 1280x960 at 30 frames
 The front camera was tested with these packages only with its test pattern.
 
 The kernel package contains the drivers.
+[Patch 0048](../../packages/linux-samsung-gta8/0048-media-i2c-Add-a-driver-for-the-GalaxyCore-GC8034.patch) is the driver of the GC8034.
 The measurements come from a test kernel with patches 0042 to 0056:
 
 | Test | Result |

@@ -29,8 +29,10 @@ See [Boot Settings](../02-installing.md#210-boot-settings) to change the device 
   The driver resets the sensor before loading it.
 - The mounting matrix comes from the device tree, so that the desktop knows the orientation of the sensor.
 - By default, KWin rotates the screen only in tablet mode.
-  It does not enter tablet mode, because the touchscreen driver also registers as a mouse.
   The image sets automatic rotation to "Always".
+- The touchscreen driver reports a key with the number of a mouse button, so udev also took it for a mouse.
+  KWin then did not enter tablet mode.
+  A rule in `device-samsung-gta8` corrects this.
 
 ## Next Steps
 

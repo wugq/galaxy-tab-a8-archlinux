@@ -1,4 +1,4 @@
-# GPS
+# GPS on the Unisoc UWE5622
 
 ## Hardware
 
@@ -47,16 +47,16 @@ The kernel patches 0029 to 0034 and 0038 to 0041 of `linux-samsung-gta8` contain
 
 | Patch | Module | Task |
 | --- | --- | --- |
-| 0029 | `trusty-core`, `trusty-virtio`, `trusty-ipc` | Connection to Trusty, from the Android sources |
-| 0030 | `sprd-kernelbootcp` | Requests to verify and start a coprocessor |
-| 0031 | `sprd_pmsys` | Loads the firmware of PMSYS (remoteproc) |
-| 0032 | `uwe5622_bsp_sdio` | Loads and calibrates the receiver |
-| 0033 | `gnss-sprd` | Provides `/dev/gnss0` with NMEA 0183 sentences |
-| 0034 | | Device tree |
-| 0038 | `pinctrl-single` | Pins of the sensor bus, see [Effect on the sensors](#effect-on-the-sensors) |
-| 0039 | `sprd_sipc` | Finds the channel again after a restart of PMSYS |
-| 0040 | `gnss-sprd` | Traces the frames, see [Trace](#trace) |
-| 0041 | `gnss-sprd` | Accepts data that helps the receiver, see [Assistance](#assistance) |
+| [0029](../../packages/linux-samsung-gta8/0029-trusty-Add-the-Trusty-drivers-of-Android.patch) | `trusty-core`, `trusty-virtio`, `trusty-ipc` | Connection to Trusty, from the Android sources |
+| [0030](../../packages/linux-samsung-gta8/0030-trusty-Add-a-client-for-the-kernelbootcp-service-of-.patch) | `sprd-kernelbootcp` | Requests to verify and start a coprocessor |
+| [0031](../../packages/linux-samsung-gta8/0031-remoteproc-sprd-pmsys-Start-the-firmware-through-Tru.patch) | `sprd_pmsys` | Loads the firmware of PMSYS (remoteproc) |
+| [0032](../../packages/linux-samsung-gta8/0032-net-wireless-uwe5622-Support-the-GNSS-receiver.patch) | `uwe5622_bsp_sdio` | Loads and calibrates the receiver |
+| [0033](../../packages/linux-samsung-gta8/0033-gnss-Add-a-driver-for-the-GNSS-receiver-of-Unisoc.patch) | `gnss-sprd` | Provides `/dev/gnss0` with NMEA 0183 sentences |
+| [0034](../../packages/linux-samsung-gta8/0034-arm64-dts-sprd-gta8-Enable-the-GNSS-receiver.patch) | | Device tree |
+| [0038](../../packages/linux-samsung-gta8/0038-arm64-dts-sprd-gta8-Keep-the-bus-of-the-sensors-awak.patch) | `pinctrl-single` | Pins of the sensor bus, see [Effect on the sensors](#effect-on-the-sensors) |
+| [0039](../../packages/linux-samsung-gta8/0039-rpmsg-sprd-Find-the-channel-of-a-driver-that-is-alre.patch) | `sprd_sipc` | Finds the channel again after a restart of PMSYS |
+| [0040](../../packages/linux-samsung-gta8/0040-gnss-sprd-Trace-the-frames-of-PMSYS.patch) | `gnss-sprd` | Traces the frames, see [Trace](#trace) |
+| [0041](../../packages/linux-samsung-gta8/0041-gnss-sprd-Accept-assistance-data.patch) | `gnss-sprd` | Accepts data that helps the receiver, see [Assistance](#assistance) |
 
 PMSYS starts when the system starts.
 The receiver runs only while `/dev/gnss0` is open.
@@ -419,6 +419,22 @@ GeoClue gets no data while the program is open.
 > [!NOTE]
 > While the socket is enabled, every program of a user in the group `wheel` can read the position and the trace without GeoClue.
 > The command `systemctl disable --now gta8-gpstest.socket` closes it.
+
+## Other Devices
+
+This support was tested only on one SM-X200.
+For another device with a UWE5622 and a UMS512, these parts need a check:
+
+| Part | On another device |
+| --- | --- |
+| [Data frames](#data-frames) | Probably the same, because they belong to the firmware of PMSYS |
+| Addresses in the [receiver](#addresses) | Depend on the chip and its firmware |
+| [Memory and registers](#start-of-pmsys) of PMSYS | Compare them with the stock device tree |
+| Firmware | From the stock system of that device, because Trusty checks the signature |
+| [Pins of the sensors](#effect-on-the-sensors) | Depend on the bootloader |
+
+The UWE5622 is also used with processors of other vendors.
+They have no PMSYS, which calculates the position, so the driver `gnss-sprd` does not work there.
 
 ## Next Steps
 

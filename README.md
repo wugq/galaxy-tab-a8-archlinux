@@ -1,6 +1,7 @@
 # Arch Linux on the Samsung Galaxy Tab A8
 
 This repository builds an Arch Linux image with KDE Plasma Mobile for the Samsung Galaxy Tab A8 10.5 (2021), model SM-X200.
+The tablet has the processor Unisoc Tiger T618 (UMS512), and other projects call it `gta8wifi`.
 It contains the hardware support and the Linux and KDE settings that the tablet needs.
 The packaging and the defaults follow Nura.
 
@@ -22,11 +23,31 @@ Other tablets of this model can have other parts.
 
 There are no finished images, because they contain firmware of Samsung.
 
+## What This Repository Adds
+
+Most of the hardware support comes from [librehat's port](https://github.com/librehat/gta8-sm-x200-linux).
+These parts are new or extended here:
+
+| Part | Added here | Base |
+| --- | --- | --- |
+| [GPS](docs/hardware/gps.md) | Driver for the receiver in the UWE5622, start of its coprocessor, assistance data, and a description of the protocol | Trusty drivers of Android, UWE5622 driver of Unisoc |
+| [Video decoder](docs/hardware/video-decoder.md) | V4L2 driver for H.264 on the UMS512, used by Firefox through VA-API | Driver of the Xiaomi Redmi A5 port, asahi-va-driver |
+| [Cameras](docs/hardware/camera.md) | Driver for the GC8034 rear camera, corrections of the camera interface, and autofocus and colors in libcamera | Camera drivers of librehat's port, work of others for libcamera, see [Credits](#credits) |
+| [Motion sensor](docs/hardware/motion-sensor.md) | Support for the BMI220 | `bmi270` driver of Linux |
+| [Temperature](docs/hardware/temperature.md) | Sensors of the UMS512, and a lower clock speed when it is hot | `sprd-thermal` driver of Linux |
+| [Audio](docs/hardware/audio.md) | Correction of a crash when a stopped stream starts again | Audio drivers of librehat's port |
+
+The pages also list what does not work and what is not tested.
+They can help with other devices that have the Unisoc T610 or T618, but nothing was tested on another device.
+
+The drivers are patches for the kernel in this repository.
+They are not a part of the official Linux kernel, and its maintainers did not review them.
+
 ## Documentation
 
 1. [Building](docs/01-building.md)
 2. [Installing](docs/02-installing.md)
-3. [Hardware](docs/03-hardware.md)
+3. [Hardware](docs/03-hardware.md), with a page for each larger part
 
 ## Layout
 

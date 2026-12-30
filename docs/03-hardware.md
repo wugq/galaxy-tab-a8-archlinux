@@ -20,7 +20,7 @@ Some names link to a page with details.
 
 | Hardware | Part | Driver | State |
 | --- | --- | --- | --- |
-| Processor | Unisoc UMS512 (T618), 2 Cortex-A75 and 6 Cortex-A55 | `sprd-ums512-cpudvfs` | Works |
+| Processor | Unisoc Tiger T618 (UMS512), 2 Cortex-A75 and 6 Cortex-A55 | `sprd-ums512-cpudvfs` | Works |
 | Storage | eMMC, 64 GB | `sdhci_sprd_r11` | Works |
 | microSD slot | | `sdhci_sprd_r11` | Untested |
 | Battery gauge | SC2730 | `sc27xx-fgu` | Works |

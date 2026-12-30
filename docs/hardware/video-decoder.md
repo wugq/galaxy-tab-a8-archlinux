@@ -1,4 +1,4 @@
-# Video Decoder
+# Video Decoder of the Unisoc UMS512
 
 ## Hardware
 
@@ -21,7 +21,8 @@ These parts have no support:
 - Interlaced video.
 - All other codecs, and the encoder.
 
-The kernel package contains the driver.
+The kernel package contains the driver, [patch 0074](../../packages/linux-samsung-gta8/0074-media-sprd-Add-a-driver-for-the-VSP-video-decoder.patch).
+Patches 0061 to 0073 and 0075 add its power domain, resets, IOMMU, and device tree.
 Most results come from a test kernel with the same driver:
 
 | Test | Result |
