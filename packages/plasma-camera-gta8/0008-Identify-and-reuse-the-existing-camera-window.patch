@@ -1,0 +1,73 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Identify and reuse the existing camera window
+
+Use the desktop entry ID and register a unique D-Bus service.
+Activate the existing window so opening the icon does not acquire the same sensor twice.
+
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -46,6 +46,7 @@
+ 
+ if(NOT ANDROID)
+     find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Widgets)
++    find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS DBusAddons WindowSystem)
+ endif()
+ 
+ find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS Kirigami CoreAddons I18n Config)
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -68,7 +68,7 @@
+ 
+     ecm_add_android_apk(plasma-camera ANDROID_DIR ${CMAKE_SOURCE_DIR})
+ else()
+-    target_link_libraries(plasma-camera Qt::Widgets PkgConfig::LIBCAMERA)
++    target_link_libraries(plasma-camera Qt::Widgets KF6::DBusAddons KF6::WindowSystem PkgConfig::LIBCAMERA)
+ endif()
+ 
+ target_include_directories(plasma-camera PRIVATE ${CMAKE_BINARY_DIR})
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -22,6 +22,9 @@
+ #include <QGuiApplication>
+ #else
+ #include <QApplication>
++#include <QWindow>
++#include <KDBusService>
++#include <KWindowSystem>
+ #endif
+ 
+ #include "version.h"
+@@ -92,9 +95,13 @@
+     about.addAuthor(i18n("Devin Lin"), QString(), QStringLiteral("devin@kde.org"), QStringLiteral("https://espi.dev/"));
+ 
+     about.setProgramLogo(QApplication::windowIcon());
++    about.setDesktopFileName(u"org.kde.plasma.camera"_s);
+ 
+     // set about as the information about the app
+     KAboutData::setApplicationData(about);
++#ifndef Q_OS_ANDROID
++    KDBusService service(KDBusService::Unique);
++#endif
+ 
+     // register about as a qml singleton
+     qmlRegisterSingletonType(URI, 1, 0, "About",
+@@ -132,5 +139,17 @@
+         return -1;
+     }
+ 
++#ifndef Q_OS_ANDROID
++    if (auto *window = qobject_cast<QWindow *>(engine.rootObjects().constFirst())) {
++        QObject::connect(&service, &KDBusService::activateRequested, window, [window] {
++            window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
++            window->show();
++            KWindowSystem::updateStartupId(window);
++            window->raise();
++            KWindowSystem::activateWindow(window);
++        });
++    }
++#endif
++
+     return QApplication::exec();
+ }

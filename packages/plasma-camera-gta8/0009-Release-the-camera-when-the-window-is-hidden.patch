@@ -1,0 +1,209 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Release the camera when the window is hidden
+
+Keep the sensor running only when visible, recording, or finishing a capture.
+The lock screen can cover a visible window, so also listen for its D-Bus signal.
+Keep the selected camera ID while its stream is stopped.
+
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -45,7 +45,7 @@
+ )
+ 
+ if(NOT ANDROID)
+-    find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Widgets)
++    find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS DBus Widgets)
+     find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS DBusAddons WindowSystem)
+ endif()
+ 
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -68,7 +68,7 @@
+ 
+     ecm_add_android_apk(plasma-camera ANDROID_DIR ${CMAKE_SOURCE_DIR})
+ else()
+-    target_link_libraries(plasma-camera Qt::Widgets KF6::DBusAddons KF6::WindowSystem PkgConfig::LIBCAMERA)
++    target_link_libraries(plasma-camera Qt::Widgets Qt::DBus KF6::DBusAddons KF6::WindowSystem PkgConfig::LIBCAMERA)
+ endif()
+ 
+ target_include_directories(plasma-camera PRIVATE ${CMAKE_BINARY_DIR})
+--- a/src/contents/ui/main.qml
++++ b/src/contents/ui/main.qml
+@@ -4,6 +4,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ import QtQuick
++import QtQuick.Window
+ import QtQuick.Layouts
+ import QtQuick.Controls as Controls
+ import QtMultimedia
+@@ -33,14 +34,32 @@
+     PlasmaCamera {
+         id: mainCamera
+ 
++        property bool initialized: false
++        readonly property bool cameraNeeded: cameraPage.captureSession.isRecordingVideo
++            || cameraPage.captureSession.isSavingVideo || mainCamera.busy
++            || (root.visible && root.visibility !== Window.Minimized && !mainCamera.screenLocked)
++
++        function updateCameraActivity() {
++            if (!initialized) {
++                return;
++            }
++            if (cameraNeeded) {
++                startCamera();
++            } else {
++                stopCamera();
++            }
++        }
++
++        onCameraNeededChanged: updateCameraActivity()
++
+         Component.onCompleted: {
+             // Restore selected camera from settings
+             const cameraId = findSettingsCameraDevice();
+             if (cameraId.length > 0) {
+                 cameraDevice = cameraId;
+             }
+-            // Start camera
+-            mainCamera.startCamera();
++            initialized = true;
++            updateCameraActivity();
+         }
+ 
+         // Returns which camera to select from settings, and nothing if the camera can't be found.
+--- a/src/plasmacamera.cpp
++++ b/src/plasmacamera.cpp
+@@ -9,6 +9,13 @@
+ 
+ #include "plasmacamera.h"
+ 
++#ifndef Q_OS_ANDROID
++#include <QDBusConnection>
++#include <QDBusMessage>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
++#endif
++
+ PlasmaCamera::PlasmaCamera(QObject *parent) : QObject(parent)
+ {
+     // Initialize camera manager
+@@ -66,6 +73,22 @@
+     // send new settings to the camera worker
+     connect(this, &PlasmaCamera::settingsChanged, m_cameraWorker, &Worker::setSettings);
+ 
++#ifndef Q_OS_ANDROID
++    auto bus = QDBusConnection::sessionBus();
++    const auto service = QStringLiteral("org.freedesktop.ScreenSaver");
++    const auto path = QStringLiteral("/org/freedesktop/ScreenSaver");
++    bus.connect(service, path, service, QStringLiteral("ActiveChanged"),
++                this, SLOT(updateScreenLock(bool)));
++    const auto message = QDBusMessage::createMethodCall(service, path, service, QStringLiteral("GetActive"));
++    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message), this);
++    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
++        const QDBusPendingReply<bool> reply = *call;
++        if (!m_screenLockSignalReceived && !reply.isError())
++            updateScreenLock(reply.value());
++        call->deleteLater();
++    });
++#endif
++
+     m_cameraThread->start();
+ }
+ 
+@@ -252,6 +275,16 @@
+     return m_busy;
+ }
+ 
++void PlasmaCamera::updateScreenLock(bool locked)
++{
++    m_screenLockSignalReceived = true;
++    if (m_screenLocked == locked)
++        return;
++
++    m_screenLocked = locked;
++    Q_EMIT screenLockedChanged();
++}
++
+ void PlasmaCamera::setBusy(bool busy)
+ {
+     if (m_busy == busy) {
+@@ -274,7 +307,7 @@
+             return;
+         }
+ 
+-        startCamera();
++        startCameraInternal();
+ 
+     } else {
+         // If we are currently not in Running, then wait until we setState to Running to stop the camera.
+@@ -315,8 +348,9 @@
+ 
+     qDebug() << "Using camera: " << cameraDeviceId;
+     m_cameraId = cameraDeviceId;
+-
+-    startCameraInternal();
++    Q_EMIT cameraDeviceChanged(m_cameraId);
++    if (m_active && (m_state == State::Ready || m_state == State::Running))
++        startCameraInternal();
+ }
+ 
+ void PlasmaCamera::setCameraFormat(const QCameraFormat &cameraFormat)
+@@ -461,7 +495,8 @@
+     Q_EMIT cameraDeviceListChanged();
+ 
+     // If this is our current camera, disable it
+-    if (m_camera == camera) {
++    if (m_camera == camera || m_cameraId == QString::fromStdString(camera->id())) {
++        m_cameraId.clear();
+         stopCameraInternal();
+ 
+         // Start the next camera (if it exists)
+@@ -516,8 +551,7 @@
+ {
+     setState(State::Stopping);
+ 
+-    // Clear the current camera
+-    m_cameraId.clear();
++    // Keep the selected ID when the window is hidden.
+     m_camera.reset();
+ 
+     // After the camera is stopped, the worker will set this state to Ready
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -52,6 +52,7 @@
+     // Camera state
+     Q_PROPERTY(bool available READ isAvailable NOTIFY availableChanged)
+     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
++    Q_PROPERTY(bool screenLocked READ screenLocked NOTIFY screenLockedChanged)
+     Q_PROPERTY(QString cameraDevice READ cameraDevice WRITE setCameraDevice NOTIFY cameraDeviceChanged)
+     Q_PROPERTY(QCameraFormat cameraFormat READ cameraFormat WRITE setCameraFormat NOTIFY cameraFormatChanged)
+ 
+@@ -126,6 +127,7 @@
+      * Whether the camera is busy (ex. taking a picture) and controls should be blocked.
+      */
+     bool busy() const;
++    bool screenLocked() const { return m_screenLocked; }
+ 
+     /*!
+      * Returns the id of the current camera device.
+@@ -174,6 +176,7 @@
+     void cameraDeviceChanged(const QString &cameraDevice);
+     void cameraFormatChanged();
+     void busyChanged();
++    void screenLockedChanged();
+ 
+     // Photos
+     /*
+@@ -288,6 +291,9 @@
+ 
+     // Whether the camera is in a task (ex. taking photo) and controls should be blocked
+     bool m_busy = false;
++    bool m_screenLocked = false;
++    bool m_screenLockSignalReceived = false;
++    Q_SLOT void updateScreenLock(bool locked);
+ 
+     // The current state of the camera.
+     State m_state = State::None;

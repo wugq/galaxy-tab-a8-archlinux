@@ -1,0 +1,568 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Capture photos at the still stream size
+
+A larger still stream gives a sharper photo without increasing preview traffic.
+Switch only if the still configuration is larger, and save its native processed image.
+Limit still processing to one request at a time while leaving the raw queue depth unchanged.
+
+---
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -24,14 +24,16 @@
+     m_framePollTimer->setInterval(1000 / 60); // manually set 60 fps
+     connect(m_framePollTimer, &QTimer::timeout, this, &Worker::requestNextFrame);
+ 
++    m_captureTimeout = new QTimer(this);
++    m_captureTimeout->setSingleShot(true);
++    connect(m_captureTimeout, &QTimer::timeout, this, [this] { finishStill(); });
++
+     setState(State::Ready);
+ }
+ 
+ void Worker::shutdown()
+ {
+-    if (m_state == State::Running) {
+-        unsetCamera();
+-    }
++    unsetCamera();
+ 
+     // terminate the worker
+     Q_EMIT finished();
+@@ -39,55 +41,84 @@
+ 
+ void Worker::setCamera(std::shared_ptr<libcamera::Camera> camera)
+ {
+-    switch (m_state) {
+-    case State::Ready:
+-        // if state is ready then go to running
+-        m_camera = camera;
+-        startViewFinder();
++    if (m_state != State::Ready && m_state != State::Running) {
++        camera->release();
++        setError(QStringLiteral("The camera worker is not ready to switch cameras"));
++        return;
++    }
++    if (m_camera && !closeCamera()) {
++        camera->release();
++        return;
++    }
+ 
+-        setState(State::Running);
++    m_camera = std::move(camera);
++    if (startViewfinder()) {
+         setMode(CaptureMode::ViewFinder);
+-        break;
+-
+-    case State::Running:
+-        setMode(CaptureMode::None);
+-
+-        // Hold this while we switch camera
+-        setState(State::SwitchingCamera);
+-
+-        // if state is running then switch out the camera
+-        stopViewFinder();
+-        m_camera = camera;
+-        startViewFinder();
+-
+         setState(State::Running);
+-        setMode(CaptureMode::ViewFinder);
+-        break;
+-
+-    default:
+-        setError(QString::fromStdString("Attempting to set a camera but state is not Ready or Running"));
+-        // set error
+-        break;
++    } else {
++        unsetCamera();
+     }
+ }
+ 
+ void Worker::unsetCamera()
+ {
+-    // we are responsible for cleaning up the camera
+-    if (m_state == State::Running) {
+-        setState(State::Stopping);
+-
+-        stopViewFinder();
++    if (!m_camera)
++        return;
+ 
++    setState(State::Stopping);
++    if (closeCamera())
+         setState(State::Ready);
+-        setMode(CaptureMode::None);
+-    }
+ }
+ 
+ void Worker::capture()
+ {
++    if (!m_streamRunning || m_mode != CaptureMode::ViewFinder) {
++        Q_EMIT stillCaptureFrames({});
++        return;
++    }
++
+     m_stillCaptureFrames.clear();
+     setMode(CaptureMode::StillImage);
++    auto still = m_camera->generateConfiguration({libcamera::StreamRole::StillCapture});
++    if (!still || still->empty() || still->at(0).size.width < unsigned(m_size.width())
++        || still->at(0).size.height < unsigned(m_size.height())
++        || still->at(0).size == m_config->at(0).size) {
++        m_captureTimeout->start(3000);
++        return;
++    }
++
++    if (!stopStream()) {
++        setMode(CaptureMode::None);
++        Q_EMIT stillCaptureFrames({});
++        return;
++    }
++
++    // Sensor controls take effect on later frames after the mode changes.
++    m_stillStream = true;
++    m_framesToSkip = 6;
++    if (!startStream(std::move(still))) {
++        finishStill();
++        return;
++    }
++    m_captureTimeout->start(3000);
++}
++
++void Worker::finishStill(const QImage &image)
++{
++    m_captureTimeout->stop();
++    QQueue<QImage> frames;
++    if (!image.isNull())
++        frames.enqueue(image);
++
++    if (m_stillStream) {
++        m_stillStream = false;
++        setMode(CaptureMode::ViewFinder);
++        if (!stopStream() || !startViewfinder())
++            unsetCamera();
++    } else {
++        setMode(CaptureMode::ViewFinder);
++    }
++    Q_EMIT stillCaptureFrames(frames);
+ }
+ 
+ void Worker::setSettings(const Settings& settings)
+@@ -169,7 +200,8 @@
+     m_settings.set(request->controls());
+ 
+     // Queue request in camera for frame
+-    m_camera->queueRequest(request);
++    if (const int ret = m_camera->queueRequest(request); ret < 0)
++        setError(ret);
+ }
+ 
+ void Worker::requestComplete(libcamera::Request *request)
+@@ -192,39 +224,35 @@
+ 
+ void Worker::processRequestDataAndEmit()
+ {
+-    // Populates m_image
+-    processRequestData();
++    if (!processRequestData())
++        return;
+ 
+-    // Implement photo capture
+     if (m_mode == CaptureMode::StillImage) {
+-        const QMutexLocker lock(&m_stillCaptureFramesMutex);
+-
+-        if (m_stillCaptureFrames.length() >= 5) {
++        if (m_stillStream) {
++            const QImage photo = m_image;
++            finishStill(photo);
+             return;
+         }
+ 
+-        // Add image to frames used for shot
+-        m_stillCaptureFrames.enqueue(m_image.copy());
+-
+-        // Once we reach 5 frames, emit the photo
+-        if (m_stillCaptureFrames.length() == 5) {
+-            setMode(CaptureMode::ViewFinder);
+-            Q_EMIT stillCaptureFrames(m_stillCaptureFrames);
++        m_stillCaptureFrames.enqueue(m_image);
++        if (m_stillCaptureFrames.size() == 5) {
++            const QImage photo = m_stillCaptureFrames.head();
++            m_stillCaptureFrames.clear();
++            finishStill(photo);
+         }
+     }
+ 
+-    // Emit view finder frame, m_image is moved for performance
+     Q_EMIT viewFinderFrame(std::move(m_image));
+ }
+ 
+-void Worker::processRequestData()
++bool Worker::processRequestData()
+ {
+     libcamera::Request *request;
+     {
+         // Obtain a finished request from the queue
+         const QMutexLocker lock(&m_doneMutex);
+         if (m_doneQueue.isEmpty()) {
+-            return;
++            return false;
+         }
+         request = m_doneQueue.dequeue();
+     }
+@@ -233,17 +261,26 @@
+         // Return request to the free queue for new requests
+         const QMutexLocker lock(&m_freeMutex);
+         m_freeQueue.enqueue(request);
+-        return;
++        return false;
+     }
+ 
+     libcamera::FrameBuffer *buffer = request->buffers().at(m_stream);
+     Image *image = m_mappedBuffers[buffer].get();
+ 
++    const bool valid = buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess;
++    if (!valid || m_framesToSkip) {
++        if (valid)
++            --m_framesToSkip;
++        const QMutexLocker lock(&m_freeMutex);
++        m_freeQueue.enqueue(request);
++        return false;
++    }
++
+     // Load frame into m_image
+     size_t size = buffer->metadata().planes()[0].bytesused;
+     if (getNativeFormats().contains(m_format)) {
+         m_image =
+-            QImage(image->data(0).data(), m_size.width(), m_size.height(), static_cast<qsizetype>(size) / m_size.height(), NATIVE_FORMATS[m_format]).copy();
++            QImage(image->data(0).data(), m_size.width(), m_size.height(), m_stride, NATIVE_FORMATS[m_format]).copy();
+     } else {
+         m_converter.convert(image, size, &m_image);
+     }
+@@ -253,76 +290,75 @@
+         const QMutexLocker lock(&m_freeMutex);
+         m_freeQueue.enqueue(request);
+     }
++    return !m_image.isNull();
+ }
+ 
+-void Worker::startViewFinder()
++bool Worker::startViewfinder()
+ {
+-    if (!m_camera) {
+-        return;
+-    }
+-
+-    qDebug() << "Starting view finder in worker";
+-
+-    /*
+-     * https://libcamera.org/api-html/namespacelibcamera.html#a295d1f5e7828d95c0b0aabc0a8baac03
+-     * The StillCapture and Viewfinder roles both generate a config that uses the same resolution
+-     * while the documentation states that the image will be captured in higher quality I prefer
+-     * the Viewfinder config because it appears that the higher resource usage of StillCapture
+-     * makes app more unstable (it could also be related to the demands of restarting the camera)
+-     */
+-    m_config = m_camera->generateConfiguration({libcamera::StreamRole::Viewfinder});
++    return startStream(m_camera->generateConfiguration({libcamera::StreamRole::Viewfinder}));
++}
+ 
+-    configure();
++bool Worker::startStream(std::unique_ptr<libcamera::CameraConfiguration> config)
++{
++    m_config = std::move(config);
++    if (const int ret = configure(); ret < 0) {
++        setError(ret);
++        return false;
++    }
+ 
+-    // Connect signal for when a frame request is complete
+     m_camera->requestCompleted.connect(this, &Worker::requestComplete);
+-
+-    // Start camera
+-    if (int ret = m_camera->start(); ret < 0) {
++    if (const int ret = m_camera->start(); ret < 0) {
++        m_camera->requestCompleted.disconnect(this);
+         setError(ret);
+-        return;
++        return false;
+     }
++    m_streamRunning = true;
+ 
+-    // Add all requests
+-    for (std::unique_ptr<libcamera::Request> &request : m_requests) {
+-        if (int ret = m_camera->queueRequest(request.get()); ret < 0) {
++    for (const auto &request : m_requests) {
++        // A still photo needs one processed frame at a time. Leave the
++        // raw capture queue depth unchanged for the camera interface.
++        if (m_stillStream && request != m_requests.front())
++            break;
++        m_settings.set(request->controls());
++        if (const int ret = m_camera->queueRequest(request.get()); ret < 0) {
+             setError(ret);
+-            return;
++            return false;
+         }
+     }
+ 
+-    // Start polling for frames
+     m_framePollTimer->start();
++    return true;
+ }
+ 
+-void Worker::stopViewFinder()
++bool Worker::stopStream()
+ {
+-    qDebug() << "stop view finder";
+     m_framePollTimer->stop();
++    m_captureTimeout->stop();
++    m_framesToSkip = 0;
+ 
+-    if (m_camera) {
+-        // All pending requests are cancelled
+-        int ret = m_camera->stop();
++    if (m_streamRunning) {
++        const int ret = m_camera->stop();
+         if (ret < 0) {
+             setError(ret);
+-            return;
++            return false;
+         }
+-
+-        // Cleanup signals
+         m_camera->requestCompleted.disconnect(this);
++        m_streamRunning = false;
+     }
+ 
+     // Must be cleared before following variables are cleared
+     m_requests.clear();
+ 
+     m_config.reset();
++    m_mappedBuffers.clear();
+ 
+     if (m_allocator) {
+         m_allocator->free(m_stream);
+         delete m_allocator;
++        m_allocator = nullptr;
+     }
+ 
+-    m_mappedBuffers.clear();
++    m_stream = nullptr;
+ 
+     {
+         const QMutexLocker lock(&m_freeMutex);
+@@ -339,15 +375,23 @@
+         m_doneQueue.clear();
+     }
+ 
+-    if (m_camera) {
+-        int ret = m_camera->release();
+-        if (ret < 0) {
+-            setError(ret);
+-            return;
+-        }
+-    }
++    return true;
++}
+ 
++bool Worker::closeCamera()
++{
++    if (!stopStream())
++        return false;
++
++    if (const int ret = m_camera->release(); ret < 0) {
++        setError(ret);
++        return false;
++    }
+     m_camera.reset();
++    m_stillStream = false;
++    m_stillCaptureFrames.clear();
++    setMode(CaptureMode::None);
++    return true;
+ }
+ 
+ void Worker::setState(const State state)
+@@ -439,10 +483,10 @@
+     }
+ }
+ 
+-void Worker::configure()
++int Worker::configure()
+ {
+-    if (!m_config || !m_camera) {
+-        return;
++    if (!m_config || m_config->empty()) {
++        return -EINVAL;
+     }
+ 
+     // Add stream configuration
+@@ -478,17 +522,12 @@
+     }
+     if (validation == libcamera::CameraConfiguration::Invalid) {
+         qWarning() << QString::fromStdString("Failed to validate camera configuration");
+-        return;
++        return -EINVAL;
+     }
+ 
+-    // TODO: it might actually be possible to quick switch the config of the camera
+-    //  - m_camera->configure can be called when the camera is in the configured state so we don't have to stop all the way
+-    //  - https://libcamera.org/api-html/classlibcamera_1_1Camera.html#a4c190f4c369628e5cd96770790559a26
+     int ret = m_camera->configure(m_config.get());
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
++    if (ret < 0)
++        return ret;
+ 
+     m_stream = m_config->at(0).stream();
+ 
+@@ -496,16 +535,7 @@
+                     streamConfig.pixelFormat,
+                     streamConfig.colorSpace.value_or(libcamera::ColorSpace::Sycc),
+                     streamConfig.stride);
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
+-
+-    ret = createRequests();
+-    if (ret < 0) {
+-        setError(ret);
+-        return;
+-    }
++    return ret < 0 ? ret : createRequests();
+ }
+ 
+ const QList<libcamera::PixelFormat>& Worker::getNativeFormats()
+@@ -528,6 +558,7 @@
+ 
+     m_format = format;
+     m_size = size;
++    m_stride = stride;
+ 
+     return 0;
+ }
+@@ -558,7 +589,8 @@
+         // Map memory buffers and cache the mappings
+         std::unique_ptr<Image> image =
+             Image::fromFrameBuffer(buffer.get(), Image::MapMode::ReadOnly);
+-        Q_ASSERT(image);
++        if (!image)
++            return -ENOMEM;
+ 
+         m_mappedBuffers[buffer.get()] = std::move(image);
+ 
+@@ -566,7 +598,7 @@
+         std::unique_ptr<libcamera::Request> request = m_camera->createRequest();
+         if (!request) {
+             qWarning() << "Can't create request";
+-            return ret;
++            return -ENOMEM;
+         }
+         ret = request->addBuffer(m_stream, buffer.get());
+         if (ret < 0) {
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -98,13 +98,16 @@
+         Video,
+     };
+ 
+-    void startViewFinder();
+-    void stopViewFinder();
++    bool startStream(std::unique_ptr<libcamera::CameraConfiguration> config);
++    bool startViewfinder();
++    bool stopStream();
++    bool closeCamera();
++    void finishStill(const QImage &image = {});
+ 
+     void setState(State state);
+     void setMode(CaptureMode mode);
+ 
+-    void configure();
++    int configure();
+ 
+     static const QList<libcamera::PixelFormat> &getNativeFormats();
+     int setFormat(const QSize &size, const libcamera::PixelFormat &format, const libcamera::ColorSpace &colorSpace, unsigned int stride);
+@@ -120,13 +123,17 @@
+     int createRequests();
+ 
+     void requestComplete(libcamera::Request *request);
+-    void processRequestData(); // convert buffers to QImage stored at m_image
++    bool processRequestData();
+ 
+     bool m_error = false;
+     QString m_errorString;
+ 
+     // viewfinder
+     QTimer *m_framePollTimer = nullptr;
++    QTimer *m_captureTimeout = nullptr;
++    unsigned int m_framesToSkip = 0;
++    bool m_streamRunning = false;
++    bool m_stillStream = false;
+ 
+     State m_state = State::None;
+     CaptureMode m_mode = CaptureMode::None;
+@@ -136,12 +143,12 @@
+     std::unique_ptr<libcamera::CameraConfiguration> m_config;
+ 
+     QSize m_size;
++    unsigned int m_stride = 0;
+     QImage m_image;
+     Converter m_converter;
+     libcamera::PixelFormat m_format;
+ 
+     // Queue of images for capturing a photo
+-    QMutex m_stillCaptureFramesMutex;
+     QQueue<QImage> m_stillCaptureFrames;
+ 
+     libcamera::Stream *m_stream{};
+--- a/src/plasmacamera.cpp
++++ b/src/plasmacamera.cpp
+@@ -200,7 +200,7 @@
+ 
+ bool PlasmaCamera::captureImage()
+ {
+-    if (m_state != State::Running) {
++    if (m_state != State::Running || m_busy) {
+         return false;
+     }
+ 
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -181,7 +181,7 @@
+ 
+ void PlasmaCameraManager::startRecordingVideo()
+ {
+-    if (!m_recorder) {
++    if (!m_recorder || !m_plasmaCamera || m_plasmaCamera->busy()) {
+         return;
+     }
+ 
+@@ -567,6 +567,10 @@
+ 
+ void PlasmaCameraManager::processCaptureImage(const QQueue<QImage> &frames)
+ {
++    if (frames.isEmpty()) {
++        setError(m_imageCaptureNum, ResourceError, QStringLiteral("The camera did not capture a photo"));
++        return;
++    }
+     QDateTime now = QDateTime::currentDateTime();
+     if ( (m_filenamePattern==1) || (m_filenamePattern==2) ) {
+         m_imageCaptureFileName = now.toString(QStringLiteral("yyyyMMddHHmmss"));
+@@ -707,7 +711,8 @@
+ {
+     const int newImageCaptureId = m_imageCaptureNum + 1;
+ 
+-    if (!isReadyForCapture()) {
++    if (!isReadyForCapture() || !m_plasmaCamera || isRecordingVideo() || isSavingVideo()
++        || !m_plasmaCamera->captureImage()) {
+         setError(
+             newImageCaptureId,
+             NotReadyError,
+@@ -716,7 +721,6 @@
+     }
+ 
+     m_imageCaptureNum = newImageCaptureId;
+-    m_plasmaCamera->captureImage();
+ 
+     return newImageCaptureId;
+ }

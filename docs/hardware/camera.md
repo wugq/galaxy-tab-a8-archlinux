@@ -25,7 +25,12 @@ It replaces `libcamera` and `libcamera-ipa` of Arch Linux ARM, and adds the came
 
 With the packages of this repository, the camera application `plasma-camera-gta8` works with both cameras.
 Most results below come from test packages with the same patches.
-Both cameras deliver 1280x960 at 30 frames per second.
+Both cameras deliver 1280x960 at 30 frames per second for the live picture and for videos.
+
+For a photo, `plasma-camera-gta8` changes to the full size of the image sensor and back.
+A rear photo has 3256x2448 pixels and about 3.5 MB.
+Eight rear photos in a row were sharp.
+The application releases the camera when its window is minimized or the screen is locked, except during a photo or a recording.
 
 The kernel package contains the drivers.
 [Patch 0048](../../packages/linux-samsung-gta8/0048-media-i2c-Add-a-driver-for-the-GalaxyCore-GC8034.patch) is the driver of the GC8034.

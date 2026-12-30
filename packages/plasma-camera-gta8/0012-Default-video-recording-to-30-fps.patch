@@ -1,0 +1,29 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Default video recording to 30 fps
+
+Use the normal camera stream rate by default and preserve saved user choices.
+
+---
+--- a/src/camerasettings.kcfg
++++ b/src/camerasettings.kcfg
+@@ -14,7 +14,7 @@
+         <entry key="cameraPosition" type="Int"></entry> <!-- Unused -->
+         <entry key="whiteBalanceMode" type="Int"></entry> <!-- Unused -->
+         <entry key="videoRecordingFps" type="Int">
+-            <default>24</default>
++            <default>30</default>
+         </entry>
+         <entry key="videoRecordingQuality" type="Int">
+             <default>2</default> <!-- PlasmaCameraManager::NormalQuality -->
+--- a/src/plasmacameramanager.h
++++ b/src/plasmacameramanager.h
+@@ -280,7 +280,7 @@
+     QVideoFrameInput m_videoInput;
+     QMediaRecorder *m_recorder = nullptr;
+     QAudioInput *m_audioInput = nullptr;
+-    float m_videoRecordingFps = 24.0f;
++    float m_videoRecordingFps = 30.0f;
+     bool m_audioRecordingEnabled = true;
+     Resolution m_videoResolution = Resolution::ResolutionAuto;
+     VideoCodec m_videoCodec = VideoCodec::H264;

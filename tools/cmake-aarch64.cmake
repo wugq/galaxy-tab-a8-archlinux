@@ -23,3 +23,6 @@ set(_libs ${CMAKE_SYSROOT}/usr/lib)
 foreach(_type EXE SHARED MODULE)
   set(CMAKE_${_type}_LINKER_FLAGS_INIT "-L${_libs} -B${_libs} -Wl,-rpath-link,${_libs}")
 endforeach()
+
+list(APPEND CMAKE_PROJECT_TOP_LEVEL_INCLUDES "${CMAKE_CURRENT_LIST_DIR}/cmake-aarch64-targets.cmake")
+list(REMOVE_DUPLICATES CMAKE_PROJECT_TOP_LEVEL_INCLUDES)

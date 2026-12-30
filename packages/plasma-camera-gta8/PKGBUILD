@@ -7,7 +7,7 @@
 pkgname=plasma-camera-gta8
 _name=plasma-camera
 pkgver=26.12.0
-pkgrel=3
+pkgrel=6
 pkgdesc='Camera application for Plasma Mobile, with patches for orientation, photos, and videos'
 arch=(aarch64)
 url='https://apps.kde.org/plasma.camera/'
@@ -25,9 +25,11 @@ depends=(
   glibc
   kconfig
   kcoreaddons
+  kdbusaddons
   ki18n
   kirigami
   kirigami-addons
+  kwindowsystem
   libcamera
   libgcc
   libstdc++
@@ -55,6 +57,11 @@ source=(
   0005-Record-videos-as-YUV-4-2-0.patch
   0006-Record-H.264-with-a-faster-preset.patch
   0007-Save-photos-with-less-compression.patch
+  0008-Identify-and-reuse-the-existing-camera-window.patch
+  0009-Release-the-camera-when-the-window-is-hidden.patch
+  0010-Capture-photos-at-the-still-stream-size.patch
+  0011-Retry-once-after-a-camera-start-failure.patch
+  0012-Default-video-recording-to-30-fps.patch
 )
 sha256sums=(
   66b789e68d50abdb049cf23b9addc2bfa66bea0a4cb17ec0f42e98332a7a6a90
@@ -65,6 +72,11 @@ sha256sums=(
   84949f9bc182125890d58b48ecacaf680d1c5129606ac8928b4e380eb5af74bd
   c0c8b90e9c3a2eb82126410861b69369ea618fa44526564b2363bb05c0d23a6a
   006bdaa27db3fa6bc19ae9fa819a2d8f9f18e52b453c2edb35a1f72bd7a45e03
+  27b92b329e33f7afa8a80df16e1fb0ed518bcdeadb75eb675079912a747c2f90
+  3e9ff720a3eb7f8ab311ba72bc6c2ec6ece2e3cbd8a9a89e073f46d3e6762ce2
+  0a933951e61dcb73ab464a9be5664ec21907cb7563a2eb78ed17fe6c17332f84
+  ef1a859dd81f658312738c598d0d4cda23387f96fdfc8480bb2206db46dd0b52
+  e4ff5ed5dc86a5151a82c3f6d98e72704e9d5cad7b82a4366b0df5a96d2c5103
 )
 
 prepare() {

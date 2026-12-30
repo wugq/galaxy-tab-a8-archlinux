@@ -1,0 +1,256 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 09:09:21 +0000
+Subject: [PATCH] simple: Preserve preview focus across still capture
+
+Keep the settled preview state or manual focus across the two mode changes.
+An unfinished preview scan restarts from its configured starting position.
+Do not let still requests or full-size variance change the preview state.
+
+---
+--- /dev/null
++++ b/src/ipa/simple/af_mode_switch.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++
++#pragma once
++
++#include <libipa/af.h>
++
++namespace libcamera::ipa::soft {
++
++inline void restoreFocusAfterModeSwitch(af::ActiveState &configured,
++                                        const af::ActiveState &previous,
++                                        bool wasStill, bool still)
++{
++	if (configured.mode == af::AfMode::None || previous.mode == af::AfMode::None)
++		return;
++
++	/* Keep the preview position throughout the still stream. Carry its
++	 * variance back only if the preview scan was already complete.
++	 */
++	if (still || (wasStill && (previous.stable || previous.mode == af::AfMode::Manual)))
++		configured = previous;
++}
++
++} /* namespace libcamera::ipa::soft */
+--- a/src/ipa/simple/algorithms/af.cpp
++++ b/src/ipa/simple/algorithms/af.cpp
+@@ -41,7 +41,8 @@
+ 		      [[maybe_unused]] IPAFrameContext &frameContext,
+ 		      const ControlList &controls)
+ {
+-	afAlgo_.queueRequest(context.activeState.af, controls);
++	if (!context.configuration.stillCapture)
++		afAlgo_.queueRequest(context.activeState.af, controls);
+ }
+ 
+ void Af::process(IPAContext &context,
+@@ -50,7 +51,7 @@
+ 		 const SwIspStats *stats,
+ 		 [[maybe_unused]] ControlList &metadata)
+ {
+-	if (!stats->valid)
++	if (context.configuration.stillCapture || !stats->valid)
+ 		return;
+ 
+ 	/*
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -26,6 +26,8 @@
+ namespace ipa::soft {
+ 
+ struct IPASessionConfiguration {
++	bool stillCapture;
++
+ 	struct {
+ 		int32_t exposureMin, exposureMax;
+ 		double againMin, againMax, again10, againMinStep;
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -30,6 +30,7 @@
+ #include "libcamera/internal/software_isp/swisp_stats.h"
+ #include "libcamera/internal/yaml_parser.h"
+ 
++#include "af_mode_switch.h"
+ #include "algorithms/adjust.h"
+ #include "libipa/af.h"
+ #include "libipa/camera_sensor_helper.h"
+@@ -233,7 +234,8 @@
+ 
+ 	const IPAActiveState previous = context_.activeState;
+ 	const auto previousLineDuration = context_.configuration.agc.lineDuration;
+-	const bool resumeState = (stillCapture_ || configInfo.stillCapture) &&
++	const bool wasStill = stillCapture_;
++	const bool resumeState = (wasStill || configInfo.stillCapture) &&
+ 				 previous.agc.valid && previousLineDuration.count() > 0;
+ 	stillCapture_ = configInfo.stillCapture;
+ 	holdStillControls_ = stillCapture_ && resumeState;
+@@ -241,6 +243,7 @@
+ 
+ 	/* Clear per-session and per-frame data before changing modes. */
+ 	context_.configuration = {};
++	context_.configuration.stillCapture = stillCapture_;
+ 	context_.activeState = {};
+ 	context_.frameContexts.clear();
+ 
+@@ -301,8 +304,8 @@
+ 		context_.activeState.agc.valid = true;
+ 		context_.activeState.awb = previous.awb;
+ 		context_.activeState.blc.level = previous.blc.level;
+-		context_.activeState.af.focus = previous.af.focus;
+ 	}
++	restoreFocusAfterModeSwitch(context_.activeState.af, previous.af, wasStill, stillCapture_);
+ 
+ 	LOG(IPASoft, Info)
+ 		<< "Exposure " << context_.configuration.agc.exposureMin << "-"
+@@ -317,17 +320,18 @@
+ int IPASoftSimple::start()
+ {
+ 	const auto &state = context_.activeState;
++	ControlList sensorControls(sensorInfoMap_);
+ 	if (state.agc.valid) {
+-		ControlList sensorControls(sensorInfoMap_);
+ 		sensorControls.set(V4L2_CID_EXPOSURE, state.agc.exposure);
+ 		sensorControls.set(V4L2_CID_ANALOGUE_GAIN,
+ 				   static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(state.agc.again)
+ 							   : state.agc.again));
+-		ControlList lensControls(lensInfoMap_);
+-		if (context_.afEnabled && state.af.mode != af::AfMode::None)
+-			af::prepareControls(lensControls, state.af.focus);
+-		setSensorControls.emit(sensorControls, lensControls);
+ 	}
++	ControlList lensControls(lensInfoMap_);
++	if (context_.afEnabled && state.af.mode != af::AfMode::None)
++		af::prepareControls(lensControls, state.af.focus);
++	if (!sensorControls.empty() || !lensControls.empty())
++		setSensorControls.emit(sensorControls, lensControls);
+ 	return 0;
+ }
+ 
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1051,7 +1051,8 @@
+ 
+ void SimpleCameraData::setSensorControls(const ControlList &sensorControls, const ControlList &lensControls)
+ {
+-	delayedCtrls_->push(sensorControls);
++	if (!sensorControls.empty())
++		delayedCtrls_->push(sensorControls);
+ 	/*
+ 	 * Directly apply controls now if there is no frameStart signal.
+ 	 *
+@@ -1060,7 +1061,7 @@
+ 	 * but it also bypasses delayedCtrls_, creating AGC regulation issues.
+ 	 * Both problems should be fixed.
+ 	 */
+-	if (!frameStartEmitter_) {
++	if (!frameStartEmitter_ && !sensorControls.empty()) {
+ 		ControlList ctrls(sensorControls);
+ 		sensor_->setControls(&ctrls);
+ 	}
+--- a/test/ipa/libipa/meson.build
++++ b/test/ipa/libipa/meson.build
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: CC0-1.0
+ 
+ libipa_test = [
++    {'name': 'still-focus', 'sources': ['still-focus.cpp']},
+     {'name': 'fixedpoint', 'sources': ['fixedpoint.cpp']},
+     {'name': 'histogram', 'sources': ['histogram.cpp']},
+     {'name': 'interpolator', 'sources': ['interpolator.cpp']},
+--- /dev/null
++++ b/test/ipa/libipa/still-focus.cpp
+@@ -0,0 +1,93 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++
++#include <cmath>
++#include <iostream>
++
++#include <libcamera/control_ids.h>
++
++#include "../../../src/ipa/simple/af_mode_switch.h"
++
++using namespace libcamera;
++using namespace libcamera::ipa;
++using libcamera::ipa::soft::restoreFocusAfterModeSwitch;
++
++namespace {
++
++constexpr int BestFocus = 180;
++const Control<int32_t> focusAbsolute(V4L2_CID_FOCUS_ABSOLUTE, "Focus Absolute",
++                                    "V4L2", ControlId::Direction::In | ControlId::Direction::Out);
++const ControlIdMap lensIds = { { V4L2_CID_FOCUS_ABSOLUTE, &focusAbsolute } };
++const ControlInfoMap lens = ControlInfoMap(
++    { { &focusAbsolute, ControlInfo(0, 450, 0) } }, lensIds);
++
++double variance(uint32_t focus)
++{
++    const double distance = (double(focus) - BestFocus) / 36;
++    return 10 + 100 * std::exp(-distance * distance);
++}
++
++bool closeToBest(const af::ActiveState &state)
++{
++    return std::abs(int(state.focus) - BestFocus) <= 8;
++}
++
++bool settle(AfAlgorithm &algorithm, af::ActiveState &state)
++{
++    for (int frame = 0; frame < 1200 && !state.stable; ++frame)
++        algorithm.process(state, variance(state.focus));
++    return state.stable && closeToBest(state);
++}
++
++af::ActiveState configure(AfAlgorithm &algorithm, const af::ActiveState &previous,
++                          bool wasStill, bool still)
++{
++    ControlInfoMap::Map controls;
++    af::ActiveState state{};
++    algorithm.configure(state, controls, lens);
++    restoreFocusAfterModeSwitch(state, previous, wasStill, still);
++    return state;
++}
++
++} /* namespace */
++
++int main()
++{
++    AfAlgorithm algorithm;
++    auto preview = configure(algorithm, {}, false, false);
++    for (int frame = 0; frame < 100 && preview.focus == 0 && !preview.stable; ++frame)
++        algorithm.process(preview, variance(preview.focus));
++
++    auto still = configure(algorithm, preview, false, true);
++    if (preview.stable || !preview.focus || still.focus != preview.focus)
++        return 1;
++
++    preview = configure(algorithm, still, true, false);
++    if (preview.stable || preview.focus != 0 || !settle(algorithm, preview))
++        return 2;
++
++    for (int shot = 0; shot < 6; ++shot) {
++        const double previewVariance = preview.maxVariance;
++        still = configure(algorithm, preview, false, true);
++        if (!closeToBest(still))
++            return 3;
++
++        preview = configure(algorithm, still, true, false);
++        for (int frame = 0; frame < 32; ++frame)
++            algorithm.process(preview, variance(preview.focus));
++        if (!preview.stable || !closeToBest(preview) || preview.maxVariance != previewVariance)
++            return 4;
++    }
++
++    ControlList manual(controls::controls);
++    manual.set(controls::AfMode, controls::AfModeManual);
++    manual.set(controls::LensPosition, 127.0f);
++    algorithm.queueRequest(preview, manual);
++    still = configure(algorithm, preview, false, true);
++    preview = configure(algorithm, still, true, false);
++    algorithm.process(preview, 0.1);
++    if (still.focus != 127 || preview.focus != 127 || preview.mode != af::AfMode::Manual)
++        return 5;
++
++    std::cout << "Six stable still captures, an unfinished scan, and manual focus passed.\n";
++    return 0;
++}

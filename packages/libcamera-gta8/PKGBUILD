@@ -10,7 +10,7 @@
 
 pkgname=libcamera-gta8
 pkgver=0.7.2
-pkgrel=1
+pkgrel=4
 pkgdesc='A complex camera support library for Linux, Android, and ChromeOS, with the cameras of the Samsung Galaxy Tab A8'
 arch=(aarch64)
 url='https://libcamera.org/'
@@ -83,6 +83,8 @@ source=(
   0011-ipa-simple-agc-Allow-a-target-in-the-tuning-file.patch
   0012-ipa-simple-Tune-the-colours-of-the-GC8034.patch
   0013-ipa-simple-agc-Settle-in-about-one-second.patch
+  0014-simple-Allow-full-size-still-capture.patch
+  0015-simple-Preserve-preview-focus-across-still-capture.patch
 )
 sha256sums=(
   9a69690566abf41304b7a48c5279971a4d00f9ac930479ee8ef56345d8d2cc07
@@ -99,6 +101,8 @@ sha256sums=(
   938d8be50a0aad157283685bf2f3e7f2687fc1e0e32812eb6fb8cd4e95997ad3
   c9c8be5b9a4a3db48970d04d0d4ed18758e01483310cb0e934369c01d6d02db0
   2397323fa17fffe82998b4d0a790dc45bbb269d0a0563757d0afcbf9eefff02d
+  3d3461682d1ec8d4efe5962393f6bff953006f886f4f9cb8ecf8d050e451fe51
+  e2ab9a6ac2b3dc150c6e1f6fc388e41bb04ebc60a6f96c6a1432ff4f436441b0
 )
 
 prepare() {

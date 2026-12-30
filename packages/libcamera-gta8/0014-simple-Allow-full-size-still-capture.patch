@@ -1,0 +1,268 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Allow an uncapped still stream in the simple pipeline
+
+Keep the normal stream size limit for preview and video clients.
+Preserve metering and focus while switching briefly to a larger still stream.
+
+---
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -57,7 +57,7 @@
+ 
+ 	std::vector<PixelFormat> formats(PixelFormat input);
+ 
+-	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize);
++	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize, bool uncapped = false);
+ 
+ 	std::tuple<unsigned int, unsigned int>
+ 	strideAndFrameSize(const PixelFormat &outputFormat, const Size &size);
+--- a/include/libcamera/ipa/soft.mojom
++++ b/include/libcamera/ipa/soft.mojom
+@@ -9,6 +9,8 @@
+ import "include/libcamera/ipa/core.mojom";
+ 
+ struct IPAConfigInfo {
++	libcamera.IPACameraSensorInfo sensorInfo;
++	bool stillCapture;
+ 	libcamera.ControlInfoMap sensorControls;
+ 	libcamera.ControlInfoMap lensControls;
+ };
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -5,6 +5,9 @@
+  * Simple Software Image Processing Algorithm module
+  */
+ 
++#include <algorithm>
++#include <cmath>
++
+ #include <chrono>
+ #include <limits>
+ #include <stdint.h>
+@@ -82,6 +85,8 @@
+ 	std::unique_ptr<CameraSensorHelper> camHelper_;
+ 	ControlInfoMap sensorInfoMap_;
+ 	ControlInfoMap lensInfoMap_;
++	bool stillCapture_ = false;
++	bool holdStillControls_ = false;
+ 
+ 	/* Local parameter storage */
+ 	struct IPAContext context_;
+@@ -226,7 +231,15 @@
+ 	const ControlInfo &exposureInfo = sensorInfoMap_.find(V4L2_CID_EXPOSURE)->second;
+ 	const ControlInfo &gainInfo = sensorInfoMap_.find(V4L2_CID_ANALOGUE_GAIN)->second;
+ 
+-	/* Clear the IPA context before the streaming session. */
++	const IPAActiveState previous = context_.activeState;
++	const auto previousLineDuration = context_.configuration.agc.lineDuration;
++	const bool resumeState = (stillCapture_ || configInfo.stillCapture) &&
++				 previous.agc.valid && previousLineDuration.count() > 0;
++	stillCapture_ = configInfo.stillCapture;
++	holdStillControls_ = stillCapture_ && resumeState;
++	context_.sensorInfo = configInfo.sensorInfo;
++
++	/* Clear per-session and per-frame data before changing modes. */
+ 	context_.configuration = {};
+ 	context_.activeState = {};
+ 	context_.frameContexts.clear();
+@@ -276,6 +289,21 @@
+ 			return ret;
+ 	}
+ 
++	if (resumeState && context_.configuration.agc.lineDuration.count() > 0) {
++		const auto &limits = context_.configuration.agc;
++		const double lines = previous.agc.exposure *
++				     (previousLineDuration / limits.lineDuration);
++		context_.activeState.agc.exposure =
++			std::lround(std::clamp(lines, double(limits.exposureMin),
++					       double(limits.exposureMax)));
++		context_.activeState.agc.again =
++			std::clamp(previous.agc.again, limits.againMin, limits.againMax);
++		context_.activeState.agc.valid = true;
++		context_.activeState.awb = previous.awb;
++		context_.activeState.blc.level = previous.blc.level;
++		context_.activeState.af.focus = previous.af.focus;
++	}
++
+ 	LOG(IPASoft, Info)
+ 		<< "Exposure " << context_.configuration.agc.exposureMin << "-"
+ 		<< context_.configuration.agc.exposureMax
+@@ -288,6 +316,18 @@
+ 
+ int IPASoftSimple::start()
+ {
++	const auto &state = context_.activeState;
++	if (state.agc.valid) {
++		ControlList sensorControls(sensorInfoMap_);
++		sensorControls.set(V4L2_CID_EXPOSURE, state.agc.exposure);
++		sensorControls.set(V4L2_CID_ANALOGUE_GAIN,
++				   static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(state.agc.again)
++							   : state.agc.again));
++		ControlList lensControls(lensInfoMap_);
++		if (context_.afEnabled && state.af.mode != af::AfMode::None)
++			af::prepareControls(lensControls, state.af.focus);
++		setSensorControls.emit(sensorControls, lensControls);
++	}
+ 	return 0;
+ }
+ 
+@@ -328,8 +368,11 @@
+ 	frameContext.sensor.gain = camHelper_ ? camHelper_->gain(again) : again;
+ 
+ 	ControlList metadata(controls::controls);
++	/* Keep preview metering and focus while the still stream settles. */
++	const SwIspStats noStats{};
+ 	for (const auto &algo : algorithms())
+-		algo->process(context_, frame, frameContext, stats_, metadata);
++		algo->process(context_, frame, frameContext,
++			      holdStillControls_ ? &noStats : stats_, metadata);
+ 	metadataReady.emit(frame, metadata);
+ 
+ 	/* Sanity check */
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -332,6 +332,7 @@
+ 		Size captureSize;
+ 		std::vector<PixelFormat> outputFormats;
+ 		SizeRange outputSizes;
++		SizeRange stillSizes;
+ 	};
+ 
+ 	std::vector<Stream> streams_;
+@@ -389,6 +390,7 @@
+ 	}
+ 
+ 	bool needConversion() const { return needConversion_; }
++	bool stillCapture_ = false;
+ 	const Transform &combinedTransform() const { return combinedTransform_; }
+ 
+ private:
+@@ -756,6 +758,10 @@
+ 			config.outputSizes = config.captureSize;
+ 		}
+ 
++		config.stillSizes = swIsp_ && !converter_ &&
++				    config.outputFormats.front() != pixelFormat
++			? swIsp_->sizes(pixelFormat, format.size, true)
++			: config.outputSizes;
+ 		configs_.push_back(config);
+ 	}
+ }
+@@ -1230,7 +1236,8 @@
+ 
+ 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
+ 		const Size &captureSize = pipeConfig->captureSize;
+-		const Size &maxOutputSize = pipeConfig->outputSizes.max;
++		const Size &maxOutputSize = (stillCapture_ ? pipeConfig->stillSizes
++							 : pipeConfig->outputSizes).max;
+ 
+ 		if (maxOutputSize.width >= maxProcessedStreamSize.width &&
+ 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
+@@ -1342,7 +1349,9 @@
+ 			}
+ 		}
+ 
+-		if (!raw && !pipeConfig_->outputSizes.contains(cfg.size)) {
++		const SizeRange &outputSizes = stillCapture_ ? pipeConfig_->stillSizes
++							    : pipeConfig_->outputSizes;
++		if (!raw && !outputSizes.contains(cfg.size)) {
+ 			Size adjustedSize = pipeConfig_->captureSize;
+ 			/*
+ 			 * The converter (when present) may not be able to output
+@@ -1350,8 +1359,8 @@
+ 			 * not guaranteed to be a valid output size. In such cases, use
+ 			 * the smaller valid output size closest to the requested.
+ 			 */
+-			if (!pipeConfig_->outputSizes.contains(adjustedSize))
+-				adjustedSize = adjustSize(cfg.size, pipeConfig_->outputSizes);
++			if (!outputSizes.contains(adjustedSize))
++				adjustedSize = adjustSize(cfg.size, outputSizes);
+ 			LOG(SimplePipeline, Debug)
+ 				<< "Adjusting size from " << cfg.size
+ 				<< " to " << adjustedSize;
+@@ -1418,8 +1427,7 @@
+ SimplePipelineHandler::generateConfiguration(Camera *camera, Span<const StreamRole> roles)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+-	std::unique_ptr<CameraConfiguration> config =
+-		std::make_unique<SimpleCameraConfiguration>(camera, data);
++	auto config = std::make_unique<SimpleCameraConfiguration>(camera, data);
+ 
+ 	if (roles.empty())
+ 		return config;
+@@ -1438,6 +1446,9 @@
+ 			processedRequested = true;
+ 		}
+ 
++	/* Mixed-role configurations retain the normal streaming limits. */
++	config->stillCapture_ = roles.size() == 1 && roles[0] == StreamRole::StillCapture;
++
+ 	/* Create the formats maps. */
+ 	std::map<PixelFormat, std::vector<SizeRange>> processedFormats;
+ 	std::map<PixelFormat, std::vector<SizeRange>> rawFormats;
+@@ -1445,7 +1456,7 @@
+ 	for (const SimpleCameraData::Configuration &cfg : data->configs_) {
+ 		rawFormats[cfg.captureFormat].push_back(cfg.captureSize);
+ 		for (PixelFormat format : cfg.outputFormats)
+-			processedFormats[format].push_back(cfg.outputSizes);
++			processedFormats[format].push_back(config->stillCapture_ ? cfg.stillSizes : cfg.outputSizes);
+ 	}
+ 
+ 	if (processedRequested && processedFormats.empty()) {
+@@ -1482,7 +1493,11 @@
+ 			sizes.erase(++cur, sizes.end());
+ 		}
+ 	};
+-	setUpFormatSizes(processedFormats);
++	/* Each still range is tied to a sensor mode. Keep the largest
++	 * range even when the driver enumerates its binned mode last.
++	 */
++	if (!config->stillCapture_)
++		setUpFormatSizes(processedFormats);
+ 	setUpFormatSizes(rawFormats);
+ 
+ 	/*
+@@ -1495,7 +1510,11 @@
+ 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
+ 		StreamConfiguration cfg{ StreamFormats{ formats } };
+ 		cfg.pixelFormat = formats.begin()->first;
+-		cfg.size = formats.begin()->second[0].max;
++		const auto &sizes = formats.begin()->second;
++		cfg.size = sizes.front().max;
++		if (config->stillCapture_)
++			for (const SizeRange &range : sizes)
++				cfg.size = std::max(cfg.size, range.max);
+ 
+ 		config->addConfiguration(cfg);
+ 	}
+@@ -1612,6 +1631,10 @@
+ 		return data->converter_->configure(inputCfg, outputCfgs);
+ 	} else {
+ 		ipa::soft::IPAConfigInfo configInfo;
++		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
++		if (ret)
++			return ret;
++		configInfo.stillCapture = config->stillCapture_;
+ 		configInfo.sensorControls = data->sensor_->controls();
+ 		if (data->sensor_->focusLens())
+ 			configInfo.lensControls = data->sensor_->focusLens()->controls();
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -240,13 +240,14 @@
+  * \param[in] inputSize The input frame size
+  * \return The valid size range or an empty range if there are none
+  */
+-SizeRange SoftwareIsp::sizes(PixelFormat inputFormat, const Size &inputSize)
++SizeRange SoftwareIsp::sizes(PixelFormat inputFormat, const Size &inputSize, bool uncapped)
+ {
+ 	ASSERT(debayer_);
+ 
+ 	SizeRange sizes = debayer_->sizes(inputFormat, inputSize);
+ 	sizes.min = sizes.min.expandedTo(outputSizeLimits_.min).alignedUpTo(sizes.hStep, sizes.vStep);
+-	sizes.max = sizes.max.boundedTo(outputSizeLimits_.max).alignedDownTo(sizes.hStep, sizes.vStep);
++	if (!uncapped)
++		sizes.max = sizes.max.boundedTo(outputSizeLimits_.max).alignedDownTo(sizes.hStep, sizes.vStep);
+ 	return sizes;
+ }
+ 

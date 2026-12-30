@@ -1,0 +1,280 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:51:50 +0000
+Subject: [PATCH] Retry once after a camera start failure
+
+A failed worker start can release a camera while the controller still holds its pointer.
+Report the failed camera to the controller so it can clear the pointer and retry once.
+
+---
+--- a/src/plasmacamera/worker.cpp
++++ b/src/plasmacamera/worker.cpp
+@@ -43,11 +43,12 @@
+ {
+     if (m_state != State::Ready && m_state != State::Running) {
+         camera->release();
+-        setError(QStringLiteral("The camera worker is not ready to switch cameras"));
++        Q_EMIT cameraStartFailed(camera, QStringLiteral("The camera worker is not ready to switch cameras"));
+         return;
+     }
+     if (m_camera && !closeCamera()) {
+         camera->release();
++        Q_EMIT cameraStartFailed(camera, m_errorString);
+         return;
+     }
+ 
+@@ -56,17 +57,14 @@
+         setMode(CaptureMode::ViewFinder);
+         setState(State::Running);
+     } else {
+-        unsetCamera();
++        reportCameraStartFailure();
+     }
+ }
+ 
+ void Worker::unsetCamera()
+ {
+-    if (!m_camera)
+-        return;
+-
+     setState(State::Stopping);
+-    if (closeCamera())
++    if (!m_camera || closeCamera())
+         setState(State::Ready);
+ }
+ 
+@@ -88,8 +86,8 @@
+     }
+ 
+     if (!stopStream()) {
+-        setMode(CaptureMode::None);
+         Q_EMIT stillCaptureFrames({});
++        reportCameraStartFailure();
+         return;
+     }
+ 
+@@ -110,17 +108,27 @@
+     if (!image.isNull())
+         frames.enqueue(image);
+ 
++    setMode(CaptureMode::ViewFinder);
+     if (m_stillStream) {
+         m_stillStream = false;
+-        setMode(CaptureMode::ViewFinder);
+-        if (!stopStream() || !startViewfinder())
+-            unsetCamera();
+-    } else {
+-        setMode(CaptureMode::ViewFinder);
++        if (!stopStream() || !startViewfinder()) {
++            Q_EMIT stillCaptureFrames(frames);
++            reportCameraStartFailure();
++            return;
++        }
+     }
+     Q_EMIT stillCaptureFrames(frames);
+ }
+ 
++void Worker::reportCameraStartFailure()
++{
++    const auto failedCamera = m_camera;
++    const QString error = m_errorString;
++    if (closeCamera())
++        m_state = State::Ready;
++    Q_EMIT cameraStartFailed(failedCamera, error);
++}
++
+ void Worker::setSettings(const Settings& settings)
+ {
+     m_settings = settings;
+@@ -137,7 +145,7 @@
+     Q_EMIT errorOccurred(m_errorString);
+ }
+ 
+-void Worker::setError(const int libcameraError)
++void Worker::setError(const int libcameraError, bool notify)
+ {
+     m_error = true;
+     switch (libcameraError) {
+@@ -166,8 +174,10 @@
+ 
+     qWarning() << m_errorString;
+ 
+-    Q_EMIT errorChanged();
+-    Q_EMIT errorOccurred(m_errorString);
++    if (notify) {
++        Q_EMIT errorChanged();
++        Q_EMIT errorOccurred(m_errorString);
++    }
+ }
+ 
+ void Worker::unsetError()
+@@ -302,14 +312,14 @@
+ {
+     m_config = std::move(config);
+     if (const int ret = configure(); ret < 0) {
+-        setError(ret);
++        setError(ret, false);
+         return false;
+     }
+ 
+     m_camera->requestCompleted.connect(this, &Worker::requestComplete);
+     if (const int ret = m_camera->start(); ret < 0) {
+         m_camera->requestCompleted.disconnect(this);
+-        setError(ret);
++        setError(ret, false);
+         return false;
+     }
+     m_streamRunning = true;
+@@ -321,7 +331,7 @@
+             break;
+         m_settings.set(request->controls());
+         if (const int ret = m_camera->queueRequest(request.get()); ret < 0) {
+-            setError(ret);
++            setError(ret, false);
+             return false;
+         }
+     }
+--- a/src/plasmacamera/worker.h
++++ b/src/plasmacamera/worker.h
+@@ -35,6 +35,7 @@
+ Q_SIGNALS:
+ 	void ready();
+ 	void running();
++    void cameraStartFailed(const std::shared_ptr<libcamera::Camera> &camera, const QString &error);
+     void finished(); // Emit this signal to shut down this thread
+ 
+     // Error handling
+@@ -72,7 +73,7 @@
+     void setSettings(const Settings &settings);
+ 
+ private Q_SLOTS:
+-    void setError(int libcameraError);
++    void setError(int libcameraError, bool notify = true);
+     void setError(const QString &errorString);
+     void unsetError();
+ 
+@@ -103,6 +104,7 @@
+     bool stopStream();
+     bool closeCamera();
+     void finishStill(const QImage &image = {});
++    void reportCameraStartFailure();
+ 
+     void setState(State state);
+     void setMode(CaptureMode mode);
+--- a/src/plasmacamera.cpp
++++ b/src/plasmacamera.cpp
+@@ -55,6 +55,11 @@
+         setBusy(false);
+     });
+     connect(m_cameraWorker, &Worker::running, this, [this]() {
++        m_retryUsed = false;
++        if (m_error) {
++            unsetError();
++            Q_EMIT errorChanged();
++        }
+         setState(State::Running);
+         setBusy(false);
+     });
+@@ -67,6 +72,8 @@
+         setBusy(false);
+     });
+ 
++    connect(m_cameraWorker, &Worker::cameraStartFailed, this, &PlasmaCamera::cameraStartFailed);
++
+     // get errors from the camera worker
+     connect(m_cameraWorker, &Worker::errorOccurred, this, &PlasmaCamera::setError);
+ 
+@@ -300,6 +307,7 @@
+         return;
+     }
+     m_active = active;
++    m_retryUsed = false;
+ 
+     if (active) {
+         // If we are currently not in Ready, then wait until we setState to Ready to start the camera.
+@@ -348,6 +356,7 @@
+ 
+     qDebug() << "Using camera: " << cameraDeviceId;
+     m_cameraId = cameraDeviceId;
++    m_retryUsed = false;
+     Q_EMIT cameraDeviceChanged(m_cameraId);
+     if (m_active && (m_state == State::Ready || m_state == State::Running))
+         startCameraInternal();
+@@ -540,6 +549,7 @@
+     // Attempt to acquire lock on camera
+     // TODO: wait until camera becomes available before doing so?
+     if (!acquire()) {
++        cameraStartFailed(camera, QStringLiteral("Failed to acquire camera"));
+         return;
+     }
+ 
+@@ -558,7 +568,27 @@
+     QMetaObject::invokeMethod(m_cameraWorker, "unsetCamera", Qt::BlockingQueuedConnection);
+ }
+ 
+-void PlasmaCamera::setState(const State state)
++void PlasmaCamera::cameraStartFailed(const std::shared_ptr<libcamera::Camera> &camera, const QString &error)
++{
++    if (m_camera != camera)
++        return;
++
++    m_camera.reset();
++    setState(State::Ready, false);
++    setBusy(false);
++    if (!m_active)
++        return;
++
++    if (m_retryUsed) {
++        setError(error);
++        return;
++    }
++
++    m_retryUsed = true;
++    startCameraInternal();
++}
++
++void PlasmaCamera::setState(const State state, bool startWhenReady)
+ {
+     // handles sending the signals for state changes
+     // and attempting to change state based on m_active
+@@ -574,7 +604,7 @@
+ 
+     case State::Ready:
+         m_state = State::Ready;
+-        if (m_active) {
++        if (m_active && startWhenReady) {
+             startCameraInternal();
+         }
+         break;
+@@ -619,11 +649,8 @@
+ 
+     // Attempt to acquire camera
+     int ret = m_camera->acquire();
+-    if (ret < 0) {
+-        setError(QString::fromStdString("Failed to acquire camera"));
+-        m_camera.reset();
++    if (ret < 0)
+         return false;
+-    }
+ 
+     // List camera properties
+     const libcamera::ControlInfoMap &infoMap = m_camera->controls();
+--- a/src/plasmacamera.h
++++ b/src/plasmacamera.h
+@@ -263,7 +263,8 @@
+     /*!
+      * Set the internal state of the camera object.
+      */
+-    void setState(State state);
++    void setState(State state, bool startWhenReady = true);
++    void cameraStartFailed(const std::shared_ptr<libcamera::Camera> &camera, const QString &error);
+ 
+     /*!
+      * Attempt to acquire the current camera (from libcamera), and then fetch
+@@ -288,6 +289,7 @@
+ 
+     // Whether the camera has been requested to be active (see state for the actual camera state).
+     bool m_active = false;
++    bool m_retryUsed = false;
+ 
+     // Whether the camera is in a task (ex. taking photo) and controls should be blocked
+     bool m_busy = false;
