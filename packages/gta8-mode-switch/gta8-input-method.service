@@ -1,0 +1,9 @@
+[Unit]
+Description=Input method of the desktop for the connected keyboard
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+ExecStart=/usr/lib/gta8-mode-switch/gta8-input-method
+Restart=on-failure
+RestartSec=5

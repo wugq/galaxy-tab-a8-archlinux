@@ -1,0 +1,47 @@
+#!/bin/bash
+# Use Fcitx 5 in the desktop while a keyboard is connected, and the touch keyboard without
+# one. KWin has only one input method at a time, and Fcitx 5 has no keys on the screen, so
+# the screen could not be unlocked without a keyboard.
+
+set -euo pipefail
+
+apps=/usr/share/applications
+
+# The tablet mode always has the touch keyboard
+[[ :${XDG_CONFIG_DIRS:-}: == *:/etc/xdg/gta8-desktop:* ]] || exit 0
+
+have_keyboard() {
+  local dev info mac icon
+  for dev in /sys/class/input/event*; do
+    info=$(udevadm info --query=property --path="$dev" 2>/dev/null) || continue
+    [[ $info == *ID_INPUT_KEYBOARD=1* ]] || continue
+    [[ $info == *ID_BUS=bluetooth* ]] || return 0
+    # A Bluetooth mouse can have a keyboard for its buttons
+    mac=$(<"$dev/device/uniq") || continue
+    mac=${mac^^}
+    icon=$(busctl get-property org.bluez "/org/bluez/hci0/dev_${mac//:/_}" \
+      org.bluez.Device1 Icon 2>/dev/null) || icon=
+    [[ $icon == *input-mouse* ]] || return 0
+  done
+  return 1
+}
+
+update() {
+  local method=$apps/org.kde.plasma.keyboard.desktop
+  if have_keyboard; then
+    method=$apps/org.fcitx.Fcitx5.desktop
+  fi
+  [[ $(kreadconfig6 --file kwinrc --group Wayland --key InputMethod) != "$method" ]] || return 0
+  echo "Input method: ${method##*/}"
+  kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$method"
+}
+
+# Start to listen first, so that no change is lost
+udevadm monitor --udev --subsystem-match=input | {
+  update
+  while read -r _; do
+    # One keyboard has several devices
+    while read -r -t 1 _; do :; done
+    update
+  done
+}
