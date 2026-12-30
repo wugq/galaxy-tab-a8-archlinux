@@ -3,6 +3,8 @@
 # An application with unsaved work can stop the restart.
 # In the desktop, also choose the input method, without a restart. This is the setting of
 # the page "Virtual Keyboard" in the System Settings.
+# In both modes, also choose the applications in the application list. The choice is a file
+# of the user in ~/.local/share/applications, which wins over the one of the package.
 
 set -euo pipefail
 
@@ -23,6 +25,89 @@ input_method() {
     echo "The input method cannot be saved" >&2
 }
 
+user_apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+# A file with this line is a copy that was made here
+mark=X-Gta8-ModeSwitch=true
+# The files for the applications that this package hides
+overrides=/usr/share/gta8-mode-switch/overrides/applications
+
+# Print one line for each application: ID, icon, "hidden" or "shown", and name. The first
+# file with an ID wins. A program that its own package hides is not in the list.
+applications() {
+  local files
+  shopt -s nullglob
+  files=("$user_apps"/*.desktop "$overrides"/*.desktop
+    /usr/local/share/applications/*.desktop /usr/share/applications/*.desktop)
+  shopt -u nullglob
+  awk -v user="$user_apps/" -v overrides="$overrides/" -v mark="$mark" '
+    function finish() {
+      if (!id) return
+      if (!(id in hidden)) hidden[id] = nodisplay
+      # hidden.desktop has no name of the application
+      if (!(id in name) && !(ours && nodisplay && !mine)) {
+        name[id] = title; icon[id] = picture
+      }
+      # The last file is the one of the package. A file of the user can be the only one.
+      if (ours) return
+      never[id] = type != "Application" || gone || !title || (!mine && nodisplay)
+    }
+    FNR == 1 {
+      finish()
+      id = FILENAME; sub(/.*\//, "", id); sub(/\.desktop$/, "", id)
+      mine = index(FILENAME, user) == 1
+      ours = index(FILENAME, overrides) == 1
+      title = picture = type = ""; nodisplay = gone = entry = 0
+    }
+    { sub(/\r$/, "") }
+    /^\[/ { entry = $0 == "[Desktop Entry]"; next }
+    !entry { next }
+    $0 == mark { ours = 1 }
+    /^Name=/ { title = substr($0, 6) }
+    /^Icon=/ { picture = substr($0, 6) }
+    /^Type=/ { type = substr($0, 6) }
+    /^NoDisplay=true/ { nodisplay = 1 }
+    /^Hidden=true/ { gone = 1 }
+    /^OnlyShowIn=/ && !/[=;]KDE(;|$)/ { gone = 1 }
+    /^NotShowIn=/ && /[=;]KDE(;|$)/ { gone = 1 }
+    END {
+      finish()
+      for (id in name)
+        if ((id in never) && !never[id] && id != "gta8-mode-switch")
+          printf "%s\t%s\t%s\t%s\n", id, icon[id], hidden[id] ? "hidden" : "shown", name[id]
+    }' "${files[@]}" | sort -f -t $'\t' -k 4
+}
+
+# Copy the file of the package for the user, with the mark
+copy() { # ID, directories
+  local id=$1 from
+  shift
+  for from in "$@"; do
+    [[ -e $from/$id.desktop ]] || continue
+    sed "s/^\[Desktop Entry\]\r\?\$/&\n$mark/" "$from/$id.desktop" >"$user_apps/$id.desktop"
+    return
+  done
+  return 1
+}
+
+show_application() { # ID, true or false
+  local file=$user_apps/$1.desktop
+  mkdir -p "$user_apps"
+  # A copy from here is not needed any more. A file of the user stays, and only changes.
+  if [[ -e $file ]] && grep -qx "$mark" "$file"; then
+    rm "$file"
+  fi
+  if [[ ! -e $file ]]; then
+    local default=true
+    ! grep -qsx 'NoDisplay=true' "$overrides/$1.desktop" || default=false
+    [[ $2 != "$default" ]] || return 0
+    copy "$1" /usr/local/share/applications /usr/share/applications || return
+  fi
+  sed -i --follow-symlinks '/^\[Desktop Entry\]/,/^\[/{/^NoDisplay=/d}' "$file"
+  if [[ $2 == false ]]; then
+    sed -i --follow-symlinks 's/^\[Desktop Entry\]\r\?$/&\nNoDisplay=true/' "$file"
+  fi
+}
+
 # gta8-session sets this path for the desktop
 running=tablet
 if [[ ${XDG_CONFIG_DIRS:-} == *"/etc/xdg/gta8-desktop"* ]]; then
@@ -38,11 +123,28 @@ if [[ $(kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == *Fcitx5
   method=fcitx
 fi
 
+mapfile -t apps < <(applications)
+declare -A known
+for line in "${apps[@]}"; do
+  known[${line%%$'\t'*}]=1
+done
+
 status=0
 while read -r line; do
   case $line in
     *'input-method: touch') input_method org.kde.plasma.keyboard ;;
     *'input-method: fcitx') input_method org.fcitx.Fcitx5 ;;
+    *'show-application: '* | *'hide-application: '*)
+      id=${line#*-application: }
+      [[ -n ${known[$id]:-} ]] || continue
+      show=true
+      [[ $line != *'hide-application: '* ]] || show=false
+      if show_application "$id" "$show"; then
+        kbuildsycoca6 >/dev/null 2>&1 || true
+      else
+        echo "The choice for $id cannot be saved" >&2
+      fi
+      ;;
     'exit '*) status=${line#exit } ;;
     *) echo "$line" >&2 ;;
   esac
@@ -50,7 +152,7 @@ done < <(
   # Without a terminal, Qt writes to the journal
   export QT_FORCE_STDERR_LOGGING=1
   /usr/lib/qt6/bin/qml /usr/share/gta8-mode-switch/gta8-switch-mode.qml -- \
-    "$running" "$method" 2>&1 && echo 'exit 0' || echo "exit $?"
+    "$running" "$method" "${apps[@]/#/app:}" 2>&1 && echo 'exit 0' || echo "exit $?"
 )
 case $status in
   0) exit ;;

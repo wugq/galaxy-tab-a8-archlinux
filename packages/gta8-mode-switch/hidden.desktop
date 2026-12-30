@@ -1,0 +1,7 @@
+# Hides a program from the application list. To show it again, copy its file from
+# /usr/share/applications to ~/.local/share/applications.
+[Desktop Entry]
+Type=Application
+Name=Hidden
+Exec=true
+NoDisplay=true

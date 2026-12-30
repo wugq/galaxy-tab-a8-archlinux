@@ -7,7 +7,7 @@
 # Fcitx 5 with Rime for Chinese on a real keyboard, and default applications.
 
 pkgname=gta8-mode-switch
-pkgver=12
+pkgver=13
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -53,9 +53,11 @@ source=(
   gta8-session
   gta8-switch-mode
   gta8-switch-mode.qml
+  hidden.desktop
   ksmserverrc
   kwinrc
   kwinrc-tablet
+  lstopo.desktop
   mimeapps.list
   plasmakeyboardrc
   rime-default.custom.yaml
@@ -66,12 +68,14 @@ sha256sums=(
   1d3142c4831de8c2b2a5f9dddfab11f4ec21409f0975f60c8b4e8bd86602c3c0
   6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
-  a09d0581c613eb3f4d2e043cdced7a315cd2ff9542c3a017fcff1355bb68d33a
-  a0046e031655d2a5ece3109e0c6eaab638219eeb7a09a287330820d3de5b6229
-  1f00ab5836180d1c81e697888fde9e5b7b6299cf6a9f0f31d2e314b5e9fdd574
+  0ad0639a868e93e61bb80d3ad0621d226252ac36586078a00f991b36a5acf8be
+  363f43812e00fc2d12e4332a53b93fca3875ec9218134bcf84d0d2be394acbaf
+  10d6b4ffa162e20cbb391529417d33dcac81cc71987c458899d38e32257fe470
+  db30f0b8fff96e7a4d732339145e0c55ef54f74c8dbb337a06482f267443e891
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
   217dadd422a2a4ded2536aab4182568a68002a58f3ededbcb7e4a5f9dcf44283
   03ed0ed46098c5c2863b3129510cbedb0fba84963f56072cf3d8770678dedcc0
+  ee955681eb8e46816b5ad593ca66d74a146bbc33f683f301e792463c1eccc165
   44b0d803c7a9bc9c3a64523a4a67f18492f7890ef48f4fd2d6fe611af90a6292
   cc28a25c665bea8f3cae129d6c4e1068c2fca9cacce6923451b659529182a8bf
   d2a7d4563c670965800c5d293f81df27bcca97f6ed92d69dc567045cb33e0e84
@@ -79,6 +83,7 @@ sha256sums=(
 )
 
 package() {
+  local _name
   install -Dm755 -t "$pkgdir/usr/bin" gta8-session gta8-switch-mode
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system/plasma-mobile.service.d" \
     gta8-mode-switch.conf
@@ -88,6 +93,13 @@ package() {
   install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" ksmserverrc kwinrc
   # Only the tablet mode reads this one
   install -Dm644 kwinrc-tablet "$pkgdir/etc/xdg/gta8-tablet/kwinrc"
+
+  # Development tools that other packages bring along do not fill the application list
+  for _name in assistant designer linguist qdbusviewer qv4l2 qvidcap; do
+    install -Dm644 hidden.desktop \
+      "$pkgdir/usr/share/$pkgname/overrides/applications/$_name.desktop"
+  done
+  install -Dm644 -t "$pkgdir/usr/share/$pkgname/overrides/applications" lstopo.desktop
 
   # Languages of the touch keyboard and default applications, for both modes
   install -Dm644 -t "$pkgdir/etc/xdg" mimeapps.list plasmakeyboardrc

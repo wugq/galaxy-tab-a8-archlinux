@@ -2,6 +2,8 @@
 // "desktop", and "fcitx" when Fcitx 5 is the input method. The exit status is the choice:
 // 10 tablet, 11 desktop, 0 no change. A line "input-method: touch" or "input-method: fcitx"
 // in the output is a choice of the input method.
+// An argument "app:ID<tab>icon<tab>hidden<tab>name" is an application. The output lines
+// "show-application: ID" and "hide-application: ID" are choices for the application list.
 
 import QtQuick
 import QtQuick.Controls as Controls
@@ -14,6 +16,9 @@ Kirigami.ApplicationWindow {
     readonly property bool inDesktop: Qt.application.arguments.includes("desktop")
     property bool inFcitx: Qt.application.arguments.includes("fcitx")
     property bool desktopChosen: inDesktop
+    readonly property var applications: Qt.application.arguments
+        .filter(argument => argument.startsWith("app:"))
+        .map(argument => argument.slice(4).split("\t"))
 
     title: "Switch Mode"
     width: Kirigami.Units.gridUnit * 26
@@ -51,6 +56,35 @@ Kirigami.ApplicationWindow {
                     Layout.fillWidth: true
                     text: mode.Accessible.description
                     wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    Component {
+        id: applicationsPage
+
+        Kirigami.ScrollablePage {
+            title: "Show Icons"
+
+            ListView {
+                model: window.applications
+                delegate: Controls.CheckDelegate {
+                    id: application
+
+                    required property var modelData
+                    required property int index
+
+                    width: ListView.view.width
+                    text: modelData[3]
+                    icon.name: modelData[1]
+                    // The delegate can be made again after it was out of sight
+                    checked: modelData[2] === "shown"
+                    onToggled: {
+                        modelData[2] = checked ? "shown" : "hidden";
+                        window.applications[index][2] = modelData[2];
+                        console.warn((checked ? "show" : "hide") + "-application: " + modelData[0]);
+                    }
                 }
             }
         }
@@ -111,6 +145,15 @@ Kirigami.ApplicationWindow {
                         console.warn("input-method: fcitx");
                     }
                 }
+            }
+        }
+
+        actions: Kirigami.Action {
+            text: "Show Icons"
+            icon.name: "view-list-icons"
+            onTriggered: {
+                if (window.pageStack.depth === 1)
+                    window.pageStack.push(applicationsPage);
             }
         }
 

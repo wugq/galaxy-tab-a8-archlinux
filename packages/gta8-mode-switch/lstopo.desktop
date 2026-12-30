@@ -1,0 +1,8 @@
+# The file of hwloc names an icon that does not exist
+[Desktop Entry]
+Type=Application
+Name=Hardware Locality lstopo
+Comment=Show hardware topology
+Exec=lstopo
+Icon=cpu
+Categories=System;Monitor;
