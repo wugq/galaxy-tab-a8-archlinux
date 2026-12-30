@@ -34,6 +34,7 @@ These parts are new or extended here:
 | [Cameras](docs/hardware/camera.md) | Driver for the GC8034 rear camera, corrections of the camera interface, and autofocus and colors in libcamera | Camera drivers of librehat's port, work of others for libcamera, see [Credits](#credits) |
 | [Motion sensor](docs/hardware/motion-sensor.md) | Support for the BMI220 | `bmi270` driver of Linux |
 | [Temperature](docs/hardware/temperature.md) | Sensors of the UMS512, and a lower clock speed when it is hot | `sprd-thermal` driver of Linux |
+| [USB](docs/hardware/usb.md) | Correction for USB devices on a hub that charges the tablet | Type-C driver of librehat's port |
 | [Audio](docs/hardware/audio.md) | Correction of a crash when a stopped stream starts again | Audio drivers of librehat's port |
 
 The pages also list what does not work and what is not tested.
@@ -58,9 +59,9 @@ They are not a part of the official Linux kernel, and its maintainers did not re
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
 | `packages/libcamera-gta8` | libcamera of Arch Linux ARM with the cameras of the tablet |
 | `packages/libva-driver-samsung-gta8` | VA-API driver for the video decoder |
-| `packages/plasma-camera-gta8` | Camera application of KDE with correct orientation and videos that other devices play |
+| `packages/plasma-camera-gta8` | Camera application of KDE with patches for the orientation and the video format |
 | `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver |
-| `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, with the maintainer's choices for the desktop, not in the image |
+| `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, with the maintainer's settings, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/gta8-cameratest` | Test program for the cameras, not in the image |
 | `packages/foliate-pdfjs` | E-book reader Foliate with touch selection, and scrolling and highlights in PDF files, not in the image |

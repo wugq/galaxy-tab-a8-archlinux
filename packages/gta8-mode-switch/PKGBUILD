@@ -7,7 +7,7 @@
 # Fcitx 5 with Rime for Chinese on a real keyboard, and default applications.
 
 pkgname=gta8-mode-switch
-pkgver=8
+pkgver=9
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -39,8 +39,6 @@ options=(!debug)
 source=(
   LICENSE
   fcitx5-profile
-  gta8-input-method
-  gta8-input-method.service
   gta8-mode-switch.conf
   gta8-mode-switch.desktop
   gta8-session
@@ -57,8 +55,6 @@ source=(
 sha256sums=(
   0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
   1d3142c4831de8c2b2a5f9dddfab11f4ec21409f0975f60c8b4e8bd86602c3c0
-  6f47e8417a0885250054ff01781d4de3646c5d33d436c3f8fd3ba5b263585605
-  7d1c3a1b17b5df3e10f1ff80aa038a85114b83612f66d224d59cf00eac83a913
   6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
   a955e7886c807563d89dc871046a1e98f068416d64f5877319f7cd177901148c
@@ -92,12 +88,8 @@ package() {
   install -Dm644 fcitx5-profile "$pkgdir/etc/xdg/gta8-desktop/fcitx5/profile"
   install -Dm644 rime-default.custom.yaml "$pkgdir/usr/share/rime-data/default.custom.yaml"
   install -Dm644 rime-wubi86.custom.yaml "$pkgdir/usr/share/rime-data/wubi86.custom.yaml"
-  # Fcitx 5 with a keyboard, the touch keyboard without one
-  install -Dm755 -t "$pkgdir/usr/lib/$pkgname" gta8-input-method
-  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" gta8-input-method.service
-  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
-  ln -s ../gta8-input-method.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/"
-  # KWin starts Fcitx 5 in the desktop, and the tablet mode does not need it
+  # KWin starts Fcitx 5 when the user selects it in the System Settings
+  install -d "$pkgdir/usr/lib/systemd/user"
   ln -s /dev/null "$pkgdir/usr/lib/systemd/user/app-org.fcitx.Fcitx5@autostart.service"
 
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
