@@ -6,15 +6,15 @@
 // "show-application: ID" and "hide-application: ID" are choices for the application list.
 
 import QtQuick
-import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kirigamiaddons.formcard as FormCard
 
 Kirigami.ApplicationWindow {
     id: window
 
     readonly property bool inDesktop: Qt.application.arguments.includes("desktop")
-    property bool inFcitx: Qt.application.arguments.includes("fcitx")
+    readonly property bool inFcitx: Qt.application.arguments.includes("fcitx")
     property bool desktopChosen: inDesktop
     readonly property var applications: Qt.application.arguments
         .filter(argument => argument.startsWith("app:"))
@@ -22,162 +22,114 @@ Kirigami.ApplicationWindow {
 
     title: "Switch Mode"
     width: Kirigami.Units.gridUnit * 26
-    height: Kirigami.Units.gridUnit * (inDesktop ? 34 : 24)
+    height: Kirigami.Units.gridUnit * 38
     visible: true
     onClosing: Qt.exit(0)
 
-    component Mode: Controls.RadioDelegate {
-        id: mode
+    // One page at a time, also in a wide window
+    pageStack.columnView.columnResizeMode: Kirigami.ColumnView.SingleColumn
+    pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.ToolBar
+    pageStack.globalToolBar.showNavigationButtons: Kirigami.ApplicationHeaderStyle.ShowBackButton
 
-        property bool running
+    pageStack.initialPage: FormCard.FormCardPage {
+        title: window.title
 
-        Layout.fillWidth: true
-        padding: Kirigami.Units.largeSpacing
-        icon.width: Kirigami.Units.iconSizes.large
-        icon.height: Kirigami.Units.iconSizes.large
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
-
-            Kirigami.Icon {
-                source: mode.icon.name
-                implicitWidth: mode.icon.width
-                implicitHeight: mode.icon.height
+        FormCard.FormHeader {
+            title: "Mode"
+        }
+        FormCard.FormCard {
+            FormCard.FormRadioDelegate {
+                text: "Tablet"
+                description: "Plasma Mobile, for touch"
+                icon.name: "tablet"
+                checked: !window.inDesktop
+                onClicked: window.desktopChosen = false
             }
-            ColumnLayout {
-                spacing: 0
+            FormCard.FormRadioDelegate {
+                text: "Desktop"
+                description: "Plasma desktop, for a keyboard and a mouse"
+                icon.name: "computer"
+                checked: window.inDesktop
+                onClicked: window.desktopChosen = true
+            }
+            FormCard.FormDelegateSeparator {}
+            FormCard.FormButtonDelegate {
+                readonly property bool changed: window.desktopChosen !== window.inDesktop
 
-                Kirigami.Heading {
-                    Layout.fillWidth: true
-                    level: 3
-                    text: mode.running ? mode.text + " (now)" : mode.text
-                    wrapMode: Text.Wrap
-                }
-                Controls.Label {
-                    Layout.fillWidth: true
-                    text: mode.Accessible.description
-                    wrapMode: Text.Wrap
-                }
+                text: changed ? "Restart in " + (window.desktopChosen ? "desktop" : "tablet") + " mode" : "Restart"
+                description: changed ? "Save your work first" : "Choose the other mode first"
+                icon.name: "system-reboot"
+                enabled: changed
+                onClicked: Qt.exit(window.desktopChosen ? 11 : 10)
+            }
+        }
+
+        // Only the desktop has a choice. It applies at once, and the window stays.
+        FormCard.FormHeader {
+            title: "Keyboard"
+            visible: window.inDesktop
+        }
+        FormCard.FormCard {
+            visible: window.inDesktop
+
+            FormCard.FormRadioDelegate {
+                text: "Touch keyboard"
+                description: "Keys on the screen"
+                icon.name: "input-keyboard-virtual"
+                checked: !window.inFcitx
+                onClicked: console.warn("input-method: touch")
+            }
+            FormCard.FormRadioDelegate {
+                text: "Fcitx 5"
+                description: "Chinese with a real keyboard. Without one, the screen cannot be unlocked."
+                icon.name: "input-keyboard"
+                checked: window.inFcitx
+                onClicked: console.warn("input-method: fcitx")
+            }
+        }
+
+        FormCard.FormHeader {
+            title: "Applications"
+        }
+        FormCard.FormCard {
+            FormCard.FormButtonDelegate {
+                text: "Show icons"
+                description: "Choose what the application list shows"
+                icon.name: "view-list-icons"
+                onClicked: window.pageStack.push(iconsPage)
             }
         }
     }
 
     Component {
-        id: applicationsPage
+        id: iconsPage
 
-        Kirigami.ScrollablePage {
+        FormCard.FormCardPage {
             title: "Show Icons"
 
-            ListView {
-                model: window.applications
-                delegate: Controls.CheckDelegate {
-                    id: application
+            FormCard.FormCard {
+                Layout.topMargin: Kirigami.Units.largeSpacing * 2
 
-                    required property var modelData
-                    required property int index
+                Repeater {
+                    model: window.applications
 
-                    width: ListView.view.width
-                    text: modelData[3]
-                    icon.name: modelData[1]
-                    // The delegate can be made again after it was out of sight
-                    checked: modelData[2] === "shown"
-                    onToggled: {
-                        modelData[2] = checked ? "shown" : "hidden";
-                        window.applications[index][2] = modelData[2];
-                        console.warn((checked ? "show" : "hide") + "-application: " + modelData[0]);
-                    }
-                }
-            }
-        }
-    }
+                    // The whole row is the check box
+                    FormCard.FormCheckDelegate {
+                        required property var modelData
 
-    pageStack.initialPage: Kirigami.ScrollablePage {
-        title: window.title
-
-        ColumnLayout {
-            spacing: Kirigami.Units.largeSpacing
-
-            Mode {
-                text: "Tablet"
-                icon.name: "tablet"
-                running: !window.inDesktop
-                checked: running
-                Accessible.description: "Plasma Mobile, for touch"
-                onClicked: window.desktopChosen = false
-            }
-            Mode {
-                text: "Desktop"
-                icon.name: "computer"
-                running: window.inDesktop
-                checked: running
-                Accessible.description: "Plasma desktop, for a keyboard and a mouse"
-                onClicked: window.desktopChosen = true
-            }
-
-            // Only the desktop has a choice. It applies at once, and the window stays.
-            ColumnLayout {
-                visible: window.inDesktop
-                spacing: Kirigami.Units.largeSpacing
-
-                Kirigami.Heading {
-                    Layout.topMargin: Kirigami.Units.largeSpacing
-                    level: 2
-                    text: "Keyboard"
-                }
-                Mode {
-                    text: "Touch keyboard"
-                    icon.name: "input-keyboard-virtual"
-                    running: !window.inFcitx
-                    checked: running
-                    Accessible.description: "Keys on the screen"
-                    onClicked: {
-                        window.inFcitx = false;
-                        console.warn("input-method: touch");
-                    }
-                }
-                Mode {
-                    text: "Fcitx 5"
-                    icon.name: "input-keyboard"
-                    running: window.inFcitx
-                    checked: running
-                    Accessible.description: "Chinese with a real keyboard. Without one, the screen cannot be unlocked."
-                    onClicked: {
-                        window.inFcitx = true;
-                        console.warn("input-method: fcitx");
-                    }
-                }
-            }
-        }
-
-        actions: Kirigami.Action {
-            text: "Show Icons"
-            icon.name: "view-list-icons"
-            onTriggered: {
-                if (window.pageStack.depth === 1)
-                    window.pageStack.push(applicationsPage);
-            }
-        }
-
-        footer: Controls.ToolBar {
-            position: Controls.ToolBar.Footer
-            contentItem: ColumnLayout {
-                Controls.Label {
-                    Layout.fillWidth: true
-                    text: "The tablet restarts to change the mode. Save your work first."
-                    wrapMode: Text.Wrap
-                }
-                RowLayout {
-                    Layout.alignment: Qt.AlignRight
-
-                    Controls.Button {
-                        text: "Close"
-                        icon.name: "dialog-close"
-                        onClicked: Qt.exit(0)
-                    }
-                    Controls.Button {
-                        text: "Restart"
-                        icon.name: "system-reboot"
-                        enabled: window.desktopChosen !== window.inDesktop
-                        onClicked: Qt.exit(window.desktopChosen ? 11 : 10)
+                        text: modelData[3]
+                        icon.name: modelData[1]
+                        icon.width: Kirigami.Units.iconSizes.medium
+                        icon.height: Kirigami.Units.iconSizes.medium
+                        // Enough for a finger
+                        implicitHeight: Kirigami.Units.gridUnit * 3
+                        checked: modelData[2] === "shown"
+                        onToggled: {
+                            // The page can be opened again
+                            const entry = window.applications.find(item => item[0] === modelData[0]);
+                            entry[2] = checked ? "shown" : "hidden";
+                            console.warn((checked ? "show" : "hide") + "-application: " + modelData[0]);
+                        }
                     }
                 }
             }
