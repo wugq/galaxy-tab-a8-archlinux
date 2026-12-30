@@ -3,7 +3,8 @@
 """Show the state of the GNSS receiver.
 
 The socket of gta8-gpstest.socket gives the NMEA data, and the trace of the frames between
-the driver and PMSYS. The receiver runs only while this program is connected. The window
+the driver and PMSYS. The receiver runs only while this program is connected. If the socket
+is closed, systemd asks for the password and opens it until the tablet restarts. The window
 reads a status file that only this user can read.
 """
 import json
@@ -20,6 +21,7 @@ from pathlib import Path
 WINDOW = "/usr/lib/gta8-gpstest/GpsTest.qml"
 # The variable is for tests without a receiver
 SOCKET = os.environ.get("GPSTEST_SOCKET", "/run/gta8-gpstest.sock")
+OPEN = ["systemctl", "start", "gta8-gpstest.socket"]
 SYSTEMS = {"GP": ("G", "GPS"), "BD": ("C", "BeiDou"), "GB": ("C", "BeiDou"),
            "GA": ("E", "Galileo"), "GL": ("R", "GLONASS")}
 FRAME = re.compile(r"(\d+\.\d+): sprd_gnss_frame: (tx|rx) type=(\w+) len=(\d+) payload=(.*)")
@@ -226,14 +228,24 @@ def main():
     watch = selectors.DefaultSelector()
     watch.register(window.stderr, selectors.EVENT_READ)
     receiver, link, rest, error, written = Receiver(), None, b"", "", 0.0
-    retry = 0.0
+    retry, opening, asked = 0.0, None, False
     try:
         while window.poll() is None:
-            if link is None and time.monotonic() >= retry:
+            if opening and opening.poll() is not None:
+                if opening.returncode:
+                    error = "it was not opened. Restart asks again."
+                opening, retry = None, 0.0
+            if link is None and not opening and time.monotonic() >= retry:
                 try:
                     link = connect()
                     watch.register(link, selectors.EVENT_READ)
                     receiver, rest, error = Receiver(), b"", ""
+                except (FileNotFoundError, ConnectionRefusedError):
+                    # Ask only once: the user can refuse
+                    if not asked:
+                        opening, asked = subprocess.Popen(OPEN), True
+                        error = "waiting for the password"
+                    retry = time.monotonic() + 3
                 except OSError as problem:
                     error, retry = str(problem), time.monotonic() + 3
             restart = False
@@ -252,7 +264,9 @@ def main():
                 *lines, rest = (rest + data).split(b"\n")
                 for line in lines:
                     receiver.line(line.decode("ascii", "replace").strip("\0\r "))
-            if restart and link:
+            if restart and not link:
+                asked = False
+            elif restart:
                 watch.unregister(link)
                 link.close()
                 # The receiver needs some time to stop
@@ -264,6 +278,8 @@ def main():
     finally:
         if window.poll() is None:
             window.terminate()
+        if opening and opening.poll() is None:
+            opening.terminate()
         path.unlink(missing_ok=True)
 
 

@@ -391,10 +391,10 @@ A kernel without the tracepoint provides only the NMEA sentences and the satelli
 
    ```
    # pacman -U gta8-gpstest-*.pkg.tar.zst
-   # systemctl enable --now gta8-gpstest.socket
    ```
 
 3. Start **GPS Test** in the application list.
+   The first time after a start of the tablet, it asks for the password to open its socket.
 
 GeoClue gets no data while the program is open.
 
@@ -403,8 +403,8 @@ GeoClue gets no data while the program is open.
 > Remove it before the publication of a screenshot.
 
 > [!NOTE]
-> While the socket is enabled, every program of a user in the group `wheel` can read the position and the trace without GeoClue.
-> The command `systemctl disable --now gta8-gpstest.socket` closes it.
+> While the socket is open, every program of a user in the group `wheel` can read the position and the trace without GeoClue.
+> It stays open until the tablet restarts, or until the command `systemctl stop gta8-gpstest.socket`.
 
 ## Other Devices
 
