@@ -1,0 +1,3 @@
+# Chinese strokes, Chinese Pinyin, and English on the touch keyboard
+[General]
+enabledLocales=zh_Latn_CN,zh_CN,en_US

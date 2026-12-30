@@ -1,0 +1,10 @@
+[Default Applications]
+application/epub+zip=com.github.johnfactotum.Foliate.desktop
+application/pdf=firefox.desktop
+image/gif=org.kde.koko.desktop
+image/jpeg=org.kde.koko.desktop
+image/png=org.kde.koko.desktop
+image/webp=org.kde.koko.desktop
+text/html=firefox.desktop
+x-scheme-handler/http=firefox.desktop
+x-scheme-handler/https=firefox.desktop

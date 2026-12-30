@@ -4,10 +4,10 @@
 # development. It works with touch, and better with a keyboard and a mouse. It is not a part
 # of the image. Its window restarts the tablet in the chosen mode.
 # This package also has the personal choices of the maintainer for the desktop, such as
-# Fcitx 5 with Rime for Chinese on a real keyboard.
+# Fcitx 5 with Rime for Chinese on a real keyboard, and default applications.
 
 pkgname=gta8-mode-switch
-pkgver=6
+pkgver=7
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -19,9 +19,14 @@ depends=(
   fcitx5
   fcitx5-configtool
   fcitx5-rime
+  firefox
+  foliate-pdfjs
   kirigami
+  koko
+  noto-fonts-cjk
   plasma-desktop
   plasma-keyboard
+  plasma-keyboard-stroke
   qt6-declarative
   rime-pinyin-simp
   rime-wubi
@@ -42,6 +47,8 @@ source=(
   ksmserverrc
   kwinrc
   kwinrc-tablet
+  mimeapps.list
+  plasmakeyboardrc
   rime-default.custom.yaml
   rime-wubi86.custom.yaml
 )
@@ -56,6 +63,8 @@ sha256sums=(
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
   a4a032b4b065241dd9d9f57f21aabba157b0df6ec58108b267671ac493942de8
   03ed0ed46098c5c2863b3129510cbedb0fba84963f56072cf3d8770678dedcc0
+  44b0d803c7a9bc9c3a64523a4a67f18492f7890ef48f4fd2d6fe611af90a6292
+  5f93bdf4b04aa9f23ecc7fab1c60bf35eb1d041ef4e27f968de74b22a85a2bf7
   d2a7d4563c670965800c5d293f81df27bcca97f6ed92d69dc567045cb33e0e84
   dcb581308c9a517c3486a35ec86b66ca3500ad06b7fd8f7c4c548efa8049cb8f
 )
@@ -70,6 +79,9 @@ package() {
   install -Dm644 -t "$pkgdir/etc/xdg/gta8-desktop" ksmserverrc kwinrc
   # Only the tablet mode reads this one
   install -Dm644 kwinrc-tablet "$pkgdir/etc/xdg/gta8-tablet/kwinrc"
+
+  # Languages of the touch keyboard and default applications, for both modes
+  install -Dm644 -t "$pkgdir/etc/xdg" mimeapps.list plasmakeyboardrc
 
   # Chinese input of the desktop. A file of the user in ~/.config/fcitx5 or
   # ~/.local/share/fcitx5/rime replaces the one here.
