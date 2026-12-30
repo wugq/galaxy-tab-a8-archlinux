@@ -96,7 +96,11 @@ Kirigami.ApplicationWindow {
                 text: "Show icons"
                 description: "Choose what the application list shows"
                 icon.name: "view-list-icons"
-                onClicked: window.pageStack.push(iconsPage)
+                onClicked: {
+                    // A double tap opens it only once
+                    if (window.pageStack.currentIndex === 0)
+                        window.pageStack.push(iconsPage);
+                }
             }
         }
     }

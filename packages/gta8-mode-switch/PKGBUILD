@@ -7,7 +7,7 @@
 # Fcitx 5 with Rime for Chinese on a real keyboard, and default applications.
 
 pkgname=gta8-mode-switch
-pkgver=14
+pkgver=15
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -71,7 +71,7 @@ sha256sums=(
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
   0ad0639a868e93e61bb80d3ad0621d226252ac36586078a00f991b36a5acf8be
   363f43812e00fc2d12e4332a53b93fca3875ec9218134bcf84d0d2be394acbaf
-  b00c066ae5a8f8114717bb838b4ffd16cd27593b5d8b4dadca56c5010f73a4f0
+  580240886cb5af79d6dae23bfd717a0a9403f8c700d2726fcc993192622dbcbd
   db30f0b8fff96e7a4d732339145e0c55ef54f74c8dbb337a06482f267443e891
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
   217dadd422a2a4ded2536aab4182568a68002a58f3ededbcb7e4a5f9dcf44283
