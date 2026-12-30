@@ -1,0 +1,4 @@
+# Plasma Mobile and the desktop share ~/.config/kwinrc. Keep the touch keyboard here when
+# the user selects another input method for the desktop.
+[Wayland]
+InputMethod[$i]=/usr/share/applications/org.kde.plasma.keyboard.desktop

@@ -15,6 +15,8 @@ if [[ -e $state/starting ]]; then
 fi
 
 if [[ ! -e $state/desktop ]]; then
+  # startplasmamobile puts its own directories in front, but a locked key wins
+  export XDG_CONFIG_DIRS=/etc/xdg/gta8-tablet
   exec /usr/bin/startplasmamobile
 fi
 
