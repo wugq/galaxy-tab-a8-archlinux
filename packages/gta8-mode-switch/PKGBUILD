@@ -7,7 +7,7 @@
 # Fcitx 5 with Rime for Chinese on a real keyboard, and default applications.
 
 pkgname=gta8-mode-switch
-pkgver=15
+pkgver=16
 pkgrel=1
 pkgdesc='Switch between tablet and desktop mode on the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(any)
@@ -60,17 +60,19 @@ source=(
   kwinrc-tablet
   lstopo.desktop
   mimeapps.list
+  org.kde.mobile.plasmasettings.desktop
   plasmakeyboardrc
   rime-default.custom.yaml
   rime-wubi86.custom.yaml
+  systemsettings.desktop
 )
 sha256sums=(
   0e2087f40138cd0d6a27110e66824a21a11dda1f112d5f3b224300070f49509b
   1d3142c4831de8c2b2a5f9dddfab11f4ec21409f0975f60c8b4e8bd86602c3c0
   6caf0753545aa7b29bc3449f41aaa0388aa79771a6fc51f57b9a0a0f7a292c87
   1e54f1164c5825e51018196675308e90d398850b6a6694683b4b028248923f91
-  0ad0639a868e93e61bb80d3ad0621d226252ac36586078a00f991b36a5acf8be
-  363f43812e00fc2d12e4332a53b93fca3875ec9218134bcf84d0d2be394acbaf
+  04eacb4478379e0064770d4cfae08c29eeedc8f89da309f9c42ec978cf2f55a4
+  a2e78df39e31cbd9256e3424cb361e8bef57a9651a9ed0bacd2019beae79902e
   580240886cb5af79d6dae23bfd717a0a9403f8c700d2726fcc993192622dbcbd
   db30f0b8fff96e7a4d732339145e0c55ef54f74c8dbb337a06482f267443e891
   ecd26c749a1a5f132309ef12c43b6e4a5156033c26402052ea68ca99874a8094
@@ -78,13 +80,15 @@ sha256sums=(
   03ed0ed46098c5c2863b3129510cbedb0fba84963f56072cf3d8770678dedcc0
   ee955681eb8e46816b5ad593ca66d74a146bbc33f683f301e792463c1eccc165
   44b0d803c7a9bc9c3a64523a4a67f18492f7890ef48f4fd2d6fe611af90a6292
+  da6a10fc52b08396fd0034fcefc921064b8b610fef223b36ea26490247cdf368
   cc28a25c665bea8f3cae129d6c4e1068c2fca9cacce6923451b659529182a8bf
   d2a7d4563c670965800c5d293f81df27bcca97f6ed92d69dc567045cb33e0e84
   dcb581308c9a517c3486a35ec86b66ca3500ad06b7fd8f7c4c548efa8049cb8f
+  327ded9d86f980df39b962db1b53ff95a39fe27b4420b5ca9d81b0bb58166f8e
 )
 
 package() {
-  local _name
+  local _apps _mode _name
   install -Dm755 -t "$pkgdir/usr/bin" gta8-session gta8-switch-mode
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system/plasma-mobile.service.d" \
     gta8-mode-switch.conf
@@ -96,11 +100,17 @@ package() {
   install -Dm644 kwinrc-tablet "$pkgdir/etc/xdg/gta8-tablet/kwinrc"
 
   # Development tools that other packages bring along do not fill the application list
-  for _name in assistant designer linguist qdbusviewer qv4l2 qvidcap; do
-    install -Dm644 hidden.desktop \
-      "$pkgdir/usr/share/$pkgname/overrides/applications/$_name.desktop"
+  for _mode in tablet desktop; do
+    _apps=$pkgdir/usr/share/$pkgname/$_mode/applications
+    install -Dm644 -t "$_apps" lstopo.desktop
+    for _name in assistant designer linguist qdbusviewer qv4l2 qvidcap; do
+      install -m644 hidden.desktop "$_apps/$_name.desktop"
+    done
   done
-  install -Dm644 -t "$pkgdir/usr/share/$pkgname/overrides/applications" lstopo.desktop
+  # Each mode shows only its own settings program
+  install -m644 -t "$pkgdir/usr/share/$pkgname/tablet/applications" systemsettings.desktop
+  install -m644 -t "$pkgdir/usr/share/$pkgname/desktop/applications" \
+    org.kde.mobile.plasmasettings.desktop
 
   # Languages of the touch keyboard and default applications, for both modes
   install -Dm644 -t "$pkgdir/etc/xdg" mimeapps.list plasmakeyboardrc

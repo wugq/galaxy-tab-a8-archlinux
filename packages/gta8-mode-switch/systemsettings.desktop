@@ -1,0 +1,11 @@
+# The tablet mode shows only its own settings program. Other programs can still open this one.
+[Desktop Entry]
+Type=Application
+Name=System Settings
+Exec=systemsettings
+Icon=preferences-system
+SingleMainWindow=true
+StartupNotify=true
+X-DBUS-StartupType=Unique
+X-DBUS-ServiceName=org.kde.systemsettings
+NoDisplay=true

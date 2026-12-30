@@ -14,12 +14,14 @@ if [[ -e $state/starting ]]; then
     QT_WAYLAND_DISABLE_WINDOWDECORATION XDG_CONFIG_DIRS || true
 fi
 
-# The files in this directory win over those in /usr/share/applications, in both modes
-export XDG_DATA_DIRS=/usr/share/gta8-mode-switch/overrides:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+# The files of the mode in this directory win over those in /usr/share/applications
+overrides=/usr/share/gta8-mode-switch
+data_dirs=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
 
 if [[ ! -e $state/desktop ]]; then
   # startplasmamobile puts its own directories in front, but a locked key wins
   export XDG_CONFIG_DIRS=/etc/xdg/gta8-tablet
+  export XDG_DATA_DIRS=$overrides/tablet:$data_dirs
   exec /usr/bin/startplasmamobile
 fi
 
@@ -38,6 +40,7 @@ systemctl --user set-environment \
   QT_QUICK_CONTROLS_MOBILE=false QT_WAYLAND_DISABLE_WINDOWDECORATION=
 export QT_QUICK_CONTROLS_MOBILE=false
 export XDG_CONFIG_DIRS=/etc/xdg/gta8-desktop:/etc/xdg
+export XDG_DATA_DIRS=$overrides/desktop:$data_dirs
 # The session starts with the lock screen, which needs the touch keyboard when no other one
 # is connected
 kwriteconfig6 --file kwinrc --group Wayland --key InputMethod \

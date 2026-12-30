@@ -1,0 +1,9 @@
+# The desktop shows only its own settings program. Other programs can still open this one.
+[Desktop Entry]
+Type=Application
+Name=Settings
+Exec=plasma-settings -x all %u
+Icon=org.kde.mobile.plasmasettings
+X-DBUS-StartupType=Unique
+X-DBUS-ServiceName=org.kde.mobile.plasmasettings
+NoDisplay=true
