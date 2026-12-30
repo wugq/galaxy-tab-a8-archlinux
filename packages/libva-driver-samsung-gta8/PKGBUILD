@@ -5,7 +5,7 @@
 
 pkgname=libva-driver-samsung-gta8
 pkgver=0.1
-pkgrel=2
+pkgrel=3
 pkgdesc='VA-API driver for the video decoder of the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://github.com/AsahiLinux/asahi-va-driver'
@@ -28,17 +28,23 @@ _commit=60e1558f1585ebc9519843cb753e957a7cbb1373
 source=(
   "git+$url.git#commit=$_commit"
   0001-Use-the-driver-with-the-Samsung-Galaxy-Tab-A8.patch
+  0002-Copy-pictures-whose-rows-do-not-fit-the-GPU.patch
   gta8-video.js
 )
 sha256sums=(
   9e11193d340a2af121cebcc7d8e255f8a2892762a31aee99d9d5e27e4ec84941
   09fb98d4ff6755deafbf8694650fa4d09c59b04a02c5b8b064b71bcdb046f483
+  e7864c99b6475625bb108445b5444b0195e53b004b1c2d7e69419e492cfff4ff
   a1f813f8fedd3aa14ab3c6ecaa2df985107cf3c6d48222be0ab36024eca88225
 )
 
 prepare() {
   cd asahi-va-driver
-  patch -Np1 -i ../0001-Use-the-driver-with-the-Samsung-Galaxy-Tab-A8.patch
+  local _src
+  for _src in "${source[@]}"; do
+    [[ $_src == *.patch ]] || continue
+    patch -Np1 -i "../$_src"
+  done
 }
 
 build() {

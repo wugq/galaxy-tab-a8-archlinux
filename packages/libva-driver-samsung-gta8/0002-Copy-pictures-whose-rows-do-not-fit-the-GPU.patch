@@ -1,0 +1,289 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 09:12:49 +0000
+Subject: [PATCH] Copy pictures whose rows do not fit the GPU
+
+The decoder writes the rows without a gap, and the GPU needs a distance of a
+multiple of 64 bytes. So videos of 720 pixels in width, such as portrait
+videos, did not work.
+
+Let the decoder write such pictures to memory of its own, which also serves
+as the reference, and copy them to the surface when a program needs them.
+
+---
+--- a/src/context.c
++++ b/src/context.c
+@@ -439,7 +439,8 @@
+ 		 * prepare the surface after setting ctx and index so it uses
+ 		 * the selected pixelformat
+ 		 */
+-		if (v4l2r_surface_prepare(ctx->drv, surface, false))
++		if (v4l2r_surface_prepare_decoded(surface) ||
++		    v4l2r_surface_prepare(ctx->drv, surface, false))
+ 			return -1;
+ 
+ 		v4l2r_trace("bind surface 0x%08x -> CAPTURE buffer #%d (%s)\n",
+@@ -753,6 +754,13 @@
+ 	if (ctx->video_fd >= 0 && ctx->streaming) {
+ 		v4l2r_wait_completed(ctx, ctx->submitted);
+ 
++		/* The program can still use the last pictures. */
++		for (unsigned int i = 0; i < ctx->nb_captures; i++) {
++			surface = ctx->captures[i].surface;
++			if (surface && surface->copy_needed)
++				v4l2r_surface_ready(surface);
++		}
++
+ 		type = ctx->output_format.type;
+ 		ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &type);
+ 		type = ctx->capture_format.type;
+--- a/src/decode.c
++++ b/src/decode.c
+@@ -144,6 +144,11 @@
+ 	};
+ 	struct v4l2r_surface *surface = ctx->captures[index].surface;
+ 
++	if (surface->decoded) {
++		surface->copy_needed = true;
++		surface = surface->decoded;
++	}
++
+ 	if (!surface->nb_planes)
+ 		return -EINVAL;
+ 
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -12,11 +12,13 @@
+ 
+ #include <fcntl.h>
+ #include <pthread.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
++#include <linux/dma-buf.h>
+ #include <linux/videodev2.h>
+ 
+ #include <drm_fourcc.h>
+@@ -24,6 +26,10 @@
+ 
+ #include "v4l2_request.h"
+ 
++/* The GPU needs a row distance of a multiple of this. */
++#define GPU_PITCH_ALIGN 64
++#define ALIGN_UP(x, a) (((x) + (a) - 1) / (a) * (a))
++
+ static void surface_unmap(struct v4l2r_surface *surface)
+ {
+ 	surface->info = NULL;
+@@ -47,6 +53,18 @@
+ 	       VIDEO_MAX_PLANES * sizeof(*surface->plane_size));
+ }
+ 
++static void surface_free_decoded(struct v4l2r_surface *surface)
++{
++	if (!surface->decoded)
++		return;
++
++	surface_unmap(surface->decoded);
++	pthread_mutex_destroy(&surface->decoded->mutex);
++	free(surface->decoded);
++	surface->decoded = NULL;
++	surface->copy_needed = false;
++}
++
+ VAStatus v4l2r_CreateSurfaces2(VADriverContextP va_ctx, unsigned int format,
+ 			       unsigned int width, unsigned int height,
+ 			       VASurfaceID *surfaces, unsigned int num_surfaces,
+@@ -134,6 +152,7 @@
+ 			v4l2r_context_release_capture(surface->ctx,
+ 						      surface->capture_index);
+ 
++		surface_free_decoded(surface);
+ 		surface_unmap(surface);
+ 		pthread_mutex_destroy(&surface->mutex);
+ 
+@@ -241,10 +260,62 @@
+ 	return VA_STATUS_SUCCESS;
+ }
+ 
++static void dmabuf_sync(const struct v4l2r_surface *surface, uint64_t flags)
++{
++	struct dma_buf_sync sync = { .flags = flags };
++
++	ioctl(surface->dmabuf_fd[0], DMA_BUF_IOCTL_SYNC, &sync);
++}
++
++/* Copy the picture from the rows of the decoder to those for the GPU. */
++static VAStatus surface_copy_decoded(struct v4l2r_surface *surface)
++{
++	struct v4l2r_surface *decoded = surface->decoded;
++	struct v4l2r_driver *drv = surface->ctx->drv;
++	const uint8_t *src;
++	uint8_t *dst;
++	uint32_t width, height;
++	VAStatus status;
++
++	status = v4l2r_surface_prepare(drv, decoded, true);
++	if (status == VA_STATUS_SUCCESS)
++		status = v4l2r_surface_prepare(drv, surface, true);
++	if (status != VA_STATUS_SUCCESS)
++		return status;
++
++	pthread_mutex_lock(&surface->mutex);
++	if (!surface->copy_needed)
++		goto done;
++
++	width = decoded->width < surface->pitch ? decoded->width : surface->pitch;
++	height = decoded->height < surface->height ? decoded->height : surface->height;
++
++	dmabuf_sync(decoded, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
++	dmabuf_sync(surface, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
++
++	src = decoded->map[0];
++	dst = surface->map[0];
++	for (uint32_t i = 0; i < height; i++)
++		memcpy(dst + i * surface->pitch, src + i * decoded->pitch, width);
++
++	src += decoded->pitch * decoded->height;
++	dst += surface->pitch * surface->height;
++	for (uint32_t i = 0; i < height / 2; i++)
++		memcpy(dst + i * surface->pitch, src + i * decoded->pitch, width);
++
++	dmabuf_sync(surface, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
++	dmabuf_sync(decoded, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
++	surface->copy_needed = false;
++
++done:
++	pthread_mutex_unlock(&surface->mutex);
++	return VA_STATUS_SUCCESS;
++}
++
+ /*
+  * Make a surface's pixels available for reading: submit a decode still held
+- * back for reordering, wait for the decode itself, then for any pending
+- * format conversion into the backing.
++ * back for reordering, wait for the decode itself, then copy the picture if
++ * the GPU needs other rows.
+  */
+ VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface)
+ {
+@@ -261,6 +332,17 @@
+ 		    surface->id, surface->capture_index,
+ 		    (v4l2r_now_ns() - t0) / 1e6);
+ 
++	if (surface->decoded && surface->copy_needed && !surface->ctx->failed) {
++		VAStatus copied;
++
++		t0 = v4l2r_now_ns();
++		copied = surface_copy_decoded(surface);
++		v4l2r_trace("copy (surface 0x%08x): %.2f ms\n", surface->id,
++			    (v4l2r_now_ns() - t0) / 1e6);
++		if (copied != VA_STATUS_SUCCESS)
++			return copied;
++	}
++
+ 	return status;
+ }
+ 
+@@ -316,6 +398,7 @@
+ 			.pixelformat = pixfmt,
+ 		}
+ 	};
++	uint32_t aligned = ALIGN_UP(surface->va.width, GPU_PITCH_ALIGN);
+ 	unsigned int capabilities;
+ 	bool mplane;
+ 	int fd, ret = 1;
+@@ -335,6 +418,9 @@
+ 		goto done;
+ 
+ 	if (!ctx_cap) {
++		/* The row distance follows from the width. */
++		out.fmt.pix_mp.width = aligned;
++		cap.fmt.pix_mp.width = aligned;
+ 		if (try_format(fd, &out, &cap))
+ 			goto done;
+ 
+@@ -345,7 +431,8 @@
+ 		cap = *ctx_cap;
+ 	}
+ 
+-	surface->width = cap.fmt.pix_mp.width;
++	surface->width = ctx_cap ? cap.fmt.pix_mp.width :
++				   ALIGN_UP(surface->va.width, 16);
+ 	surface->height = cap.fmt.pix_mp.height;
+ 	surface->pitch = cap.fmt.pix_mp.plane_fmt[0].bytesperline;
+ 	surface->nb_planes = cap.fmt.pix_mp.num_planes;
+@@ -414,7 +501,7 @@
+ 	struct v4l2r_decoder *dec;
+ 	uint32_t pixfmt;
+ 
+-	if (surface->ctx && surface->capture_index >= 0) {
++	if (surface->ctx && surface->capture_index >= 0 && !surface->decoded) {
+ 		struct v4l2r_context *ctx = surface->ctx;
+ 		struct v4l2_format *cap = &ctx->capture_format;
+ 
+@@ -444,6 +531,38 @@
+ 	return 0;
+ }
+ 
++VAStatus v4l2r_surface_prepare_decoded(struct v4l2r_surface *surface)
++{
++	struct v4l2r_context *ctx = surface->ctx;
++	struct v4l2_pix_format_mplane *pix = &ctx->capture_format.fmt.pix_mp;
++	struct v4l2r_surface *decoded;
++
++	/* From an earlier context, perhaps with another size */
++	surface_free_decoded(surface);
++
++	if (pix->plane_fmt[0].bytesperline % GPU_PITCH_ALIGN == 0)
++		return VA_STATUS_SUCCESS;
++	if (pix->pixelformat != V4L2_PIX_FMT_NV12 || pix->num_planes != 1)
++		return VA_STATUS_ERROR_OPERATION_FAILED;
++
++	decoded = calloc(1, sizeof(*decoded));
++	if (!decoded)
++		return VA_STATUS_ERROR_ALLOCATION_FAILED;
++
++	decoded->id = surface->id;
++	decoded->va = surface->va;
++	memset(decoded->dmabuf_fd, -1, sizeof(decoded->dmabuf_fd));
++	if (surface_alloc((struct v4l2r_decoder *)ctx->decoder, decoded,
++			  &ctx->capture_format, pix->pixelformat)) {
++		free(decoded);
++		return VA_STATUS_ERROR_ALLOCATION_FAILED;
++	}
++	pthread_mutex_init(&decoded->mutex, NULL);
++	surface->decoded = decoded;
++
++	return VA_STATUS_SUCCESS;
++}
++
+ VAStatus v4l2r_surface_prepare(struct v4l2r_driver *drv,
+ 			       struct v4l2r_surface *surface, bool need_maps)
+ {
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -154,6 +154,11 @@
+ 
+ 	const struct v4l2r_format_info *info;
+ 
++	/* The memory for the decoder and its references, when the GPU cannot
++	 * use the row distance of the decoder. NULL when both use the same. */
++	struct v4l2r_surface *decoded;
++	bool copy_needed;		/* ->decoded has a newer picture */
++
+ 	/* Codec scratch, e.g. the AV1 order hint of the decoded frame. */
+ 	uint32_t codec_tag;
+ };
+@@ -161,6 +166,9 @@
+ VAStatus v4l2r_surface_prepare(struct v4l2r_driver *drv,
+ 			       struct v4l2r_surface *surface, bool need_maps);
+ 
++/* Give the surface memory for the decoder, if it needs its own. */
++VAStatus v4l2r_surface_prepare_decoded(struct v4l2r_surface *surface);
++
+ /* Per CAPTURE buffer state, lives in the context that allocated it. The
+  * buffer holds the current decoded content of ->surface, or is free when
+  * ->surface is NULL (its index then sits in the context free list). */

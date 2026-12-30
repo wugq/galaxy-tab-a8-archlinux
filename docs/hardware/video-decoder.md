@@ -16,8 +16,6 @@ A value that is set in `about:config` has priority.
 
 These parts have no support:
 
-- Widths that are not a multiple of 64, for example 854x480.
-  The driver refuses them.
 - Interlaced video.
 - All other codecs, and the encoder.
 
@@ -32,6 +30,9 @@ Most results come from a test kernel with the same driver:
 | 1080p with FFmpeg and VA-API, without a display | 72 pictures per second |
 | YouTube in Firefox, 1080p at 30 pictures per second, with the VA-API driver | Smooth, about 12 % CPU load |
 | YouTube in Firefox, 1080p at 60 pictures per second | The decoder keeps up, but Firefox drops about one picture in six |
+| Six sizes from 144x256 to 854x480 and 720x1280, compared with FFmpeg | No difference |
+| Portrait videos of YouTube in Firefox | Work |
+| 1080x1920, a clip with strong noise | One or two wrong color values in some pictures, cause not known |
 | Suspend | The decoder works after the wake-up, and has no power when idle |
 
 ## Findings
@@ -39,7 +40,9 @@ Most results come from a test kernel with the same driver:
 - The clock is 307.2 MHz.
   At 256 MHz, FFmpeg decodes 60 pictures of 1080p per second, which leaves no reserve for 1080p60.
 - The hardware writes the rows of a picture without a gap.
-  The GPU needs a distance of a multiple of 64 bytes, which is the reason for the limit of the width.
+  The GPU needs a distance of a multiple of 64 bytes.
+  For other widths, for example 720 pixels in portrait videos, the VA-API driver copies each picture.
+  This takes about 2 ms for 854x480 and 5 ms for 720x1280.
 - A reset of the VSP clears the settings of its IOMMU.
   The driver writes them again.
 - The hardware keeps the order counts of the pictures in its own data.

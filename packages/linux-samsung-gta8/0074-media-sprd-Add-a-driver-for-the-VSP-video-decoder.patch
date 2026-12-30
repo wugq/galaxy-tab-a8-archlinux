@@ -11,8 +11,8 @@ The hardware gets each slice with parsed headers, so the driver reads the
 slice headers itself. It works frame based with Annex B, with and without
 requests.
 
-The driver refuses pictures with a width that is not a multiple of 64. The
-hardware writes the rows without a gap, and a GPU cannot use that.
+The hardware writes the rows without a gap. A GPU can need more alignment,
+so a program has to copy a picture whose width does not fit.
 
 The register values for Baseline come from the driver of
 EberhartLeberhart for the UMS9230 in the Xiaomi Redmi A5, commit
@@ -26,13 +26,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  drivers/media/platform/sprd/vsp/Kconfig       |   21 +
  drivers/media/platform/sprd/vsp/Makefile      |    4 +
  .../media/platform/sprd/vsp/sprd-vsp-cabac.c  |  532 ++++++++
- .../media/platform/sprd/vsp/sprd-vsp-core.c   | 1166 +++++++++++++++++
+ .../media/platform/sprd/vsp/sprd-vsp-core.c   | 1165 +++++++++++++++++
  .../platform/sprd/vsp/sprd-vsp-h264-parse.c   |  522 ++++++++
  .../platform/sprd/vsp/sprd-vsp-h264-parse.h   |   97 ++
- .../media/platform/sprd/vsp/sprd-vsp-h264.c   |  864 ++++++++++++
+ .../media/platform/sprd/vsp/sprd-vsp-h264.c   |  862 ++++++++++++
  .../media/platform/sprd/vsp/sprd-vsp-regs.h   |  230 ++++
- drivers/media/platform/sprd/vsp/sprd-vsp.h    |  202 +++
- 11 files changed, 3640 insertions(+)
+ drivers/media/platform/sprd/vsp/sprd-vsp.h    |  195 +++
+ 11 files changed, 3630 insertions(+)
  create mode 100644 drivers/media/platform/sprd/vsp/Kconfig
  create mode 100644 drivers/media/platform/sprd/vsp/Makefile
  create mode 100644 drivers/media/platform/sprd/vsp/sprd-vsp-cabac.c
@@ -641,7 +641,7 @@ new file mode 100644
 index 0000000..9c89aeb
 --- /dev/null
 +++ b/drivers/media/platform/sprd/vsp/sprd-vsp-core.c
-@@ -0,0 +1,1166 @@
+@@ -0,0 +1,1165 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Unisoc VSP video decoder: V4L2 stateless driver
@@ -1234,15 +1234,14 @@ index 0000000..9c89aeb
 +
 +static void vsp_fill_decoded(struct v4l2_pix_format_mplane *pix)
 +{
-+	u32 stride = ALIGN(pix->width, VSP_STRIDE_ALIGN);
-+
 +	pix->pixelformat = V4L2_PIX_FMT_NV12;
 +	pix->width = ALIGN(pix->width, 16);
 +	pix->height = ALIGN(pix->height, 16);
 +	pix->field = V4L2_FIELD_NONE;
 +	pix->num_planes = 1;
-+	pix->plane_fmt[0].bytesperline = stride;
-+	pix->plane_fmt[0].sizeimage = stride * pix->height * 3 / 2;
++	/* The hardware writes the rows without a gap. */
++	pix->plane_fmt[0].bytesperline = pix->width;
++	pix->plane_fmt[0].sizeimage = pix->width * pix->height * 3 / 2;
 +}
 +
 +static int vsp_querycap(struct file *file, void *priv, struct v4l2_capability *cap)
@@ -2444,7 +2443,7 @@ new file mode 100644
 index 0000000..3631bc7
 --- /dev/null
 +++ b/drivers/media/platform/sprd/vsp/sprd-vsp-h264.c
-@@ -0,0 +1,864 @@
+@@ -0,0 +1,862 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Unisoc VSP video decoder: H.264 with 8 bits, 4:2:0, without fields
@@ -2792,8 +2791,6 @@ index 0000000..3631bc7
 +	if ((job->sps.pic_width_in_mbs_minus1 + 1) * 16 != pix->width ||
 +	    (job->sps.pic_height_in_map_units_minus1 + 1) * 16 != pix->height)
 +		return -EINVAL;
-+	if (pix->plane_fmt[0].bytesperline != pix->width && !vsp_has(VSP_FEAT_STRIDE))
-+		return -EOPNOTSUPP;
 +
 +	if (!data || !size || size > ctx->stream_size)
 +		return -EINVAL;
@@ -3550,7 +3547,7 @@ new file mode 100644
 index 0000000..edb48db
 --- /dev/null
 +++ b/drivers/media/platform/sprd/vsp/sprd-vsp.h
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,195 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/* Unisoc VSP video decoder: definitions shared by the parts of the driver */
 +
@@ -3575,8 +3572,6 @@ index 0000000..edb48db
 +#define VSP_MAX_HEIGHT		1088
 +/* Portrait: the wide side can be the height, if the other one is not wide. */
 +#define VSP_MAX_MBS		(VSP_MAX_WIDTH / 16 * (VSP_MAX_HEIGHT / 16))
-+/* The GPU needs this for buffers that it imports. */
-+#define VSP_STRIDE_ALIGN	64
 +#define VSP_MB_INFO_SIZE	128
 +/* A slice must start a macroblock row, see vsp_h264_check_slices(). */
 +#define VSP_MAX_SLICES		(VSP_MAX_WIDTH / 16)
@@ -3599,11 +3594,6 @@ index 0000000..edb48db
 +#define VSP_FEAT_SCALING	BIT(10)
 +#define VSP_FEAT_INTRA		BIT(11)	/* constrained_intra_pred_flag */
 +#define VSP_FEAT_DEBLOCK_2	BIT(12)	/* no filter across slices */
-+/*
-+ * Width not a multiple of 64. The hardware writes the rows without a gap, and
-+ * the GPU cannot use such a buffer.
-+ */
-+#define VSP_FEAT_STRIDE		BIT(13)
 +#define VSP_FEAT_PORTRAIT	BIT(14)
 +#define VSP_FEAT_MIDROW		BIT(15)	/* slices that start inside a row */
 +#define VSP_FEAT_LONG_TERM	BIT(16)
