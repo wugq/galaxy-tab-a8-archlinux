@@ -7,8 +7,8 @@
 pkgname=plasma-camera-gta8
 _name=plasma-camera
 pkgver=26.12.0
-pkgrel=2
-pkgdesc='Camera application for Plasma Mobile, with patches for orientation and videos'
+pkgrel=3
+pkgdesc='Camera application for Plasma Mobile, with patches for orientation, photos, and videos'
 arch=(aarch64)
 url='https://apps.kde.org/plasma.camera/'
 # The application is GPL-3.0-or-later, the others are for single files
@@ -54,6 +54,7 @@ source=(
   0004-Fix-upside-down-photos-of-some-front-cameras.patch
   0005-Record-videos-as-YUV-4-2-0.patch
   0006-Record-H.264-with-a-faster-preset.patch
+  0007-Save-photos-with-less-compression.patch
 )
 sha256sums=(
   66b789e68d50abdb049cf23b9addc2bfa66bea0a4cb17ec0f42e98332a7a6a90
@@ -63,6 +64,7 @@ sha256sums=(
   87012af298f1a73dcb314327f7fc8dd0b705fd6d3a3e54d0673dcb433e24078b
   84949f9bc182125890d58b48ecacaf680d1c5129606ac8928b4e380eb5af74bd
   c0c8b90e9c3a2eb82126410861b69369ea618fa44526564b2363bb05c0d23a6a
+  006bdaa27db3fa6bc19ae9fa819a2d8f9f18e52b453c2edb35a1f72bd7a45e03
 )
 
 prepare() {

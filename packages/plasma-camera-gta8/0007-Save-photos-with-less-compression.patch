@@ -1,0 +1,22 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 08:10:00 +0000
+Subject: [PATCH] Save photos with less compression
+
+Photos were saved with JPEG quality 50. That shows blocks and smears fine
+details. Use 90, as many cameras do. A file gets three to four times as large.
+
+---
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -591,9 +591,9 @@
+         image = image.transformed(transform);
+     }
+ 
+-    // TODO: set format and quality
++    // TODO: set format
+     qDebug() << "saving image to " << fileName;
+-    const bool res = image.save(&file, "JPEG", 50);
++    const bool res = image.save(&file, "JPEG", 90);
+     if (!res) {
+         setError(0, ResourceError, QStringLiteral("Could not save to file: %1").arg(fileName));
+     }
