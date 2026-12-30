@@ -13,7 +13,14 @@
 The tablet is a network device for a connected computer.
 SSH over this network works, also when the cable is connected during boot.
 
-The host mode for USB devices, for example storage and keyboards, is not tested.
+The host mode works with a hub, and with a Raspberry Pi Pico as a serial port and as a storage device.
+The tablet supplies the power, about 0.45 A from the battery with a hub and a Pico.
+
+With a USB Type-C hub that has a port for a charger, the tablet charges and uses the USB devices at the same time.
+This is tested with one hub, which was connected to the tablet before the charger was connected to the hub.
+The USB devices disconnect for about 7 seconds when the charger is connected.
+
+Wired keyboards, other storage devices, and displays are not tested.
 
 The tablet has no choice of USB modes, such as file transfer.
 
@@ -28,7 +35,13 @@ The tablet has no choice of USB modes, such as file transfer.
   The service sets the USB role to `none` and back to `device`, and the computer finds the tablet.
   A write to `soft_connect` is not enough.
 
+- When a charger is connected, the hub becomes the power source, and the data roles have to change so that the tablet stays the USB host.
+  A PD 3.0 source tells with its Rp when the tablet can start a message, and the driver did not follow this value.
+  [Patch 0076](../../packages/linux-samsung-gta8/0076-usb-typec-sc27xx_pd-Follow-the-Rp-of-the-source.patch) corrects it, and patch 0077 tells the hub that the tablet supports the change.
+- With kernel package 7.3.11-8, a hub that already had its charger only charged the tablet, and its USB devices had no power.
+  This order is not tested with the patches.
+
 ## Next Steps
 
-1. Test the host mode with a storage device, a keyboard, and a hub.
+1. Connect a hub that already has its charger.
 2. Add a choice of USB modes.

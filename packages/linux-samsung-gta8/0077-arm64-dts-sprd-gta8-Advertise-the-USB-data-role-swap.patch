@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 04:58:08 +0000
+Subject: [PATCH] arm64: dts: sprd: gta8: Advertise the USB data role swap
+
+The connector has the data role "dual" and TCPM accepts a DR_Swap message,
+but the first PDOs of the port say that it does not support the swap. A
+charging hub that respects the bit does not ask the tablet to become the
+USB host while the hub supplies the power.
+
+Set the bit in the source and the sink capabilities.
+---
+--- a/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
++++ b/arch/arm64/boot/dts/sprd/ums512-samsung-gta8.dts
+@@ -703,10 +703,14 @@
+ 		data-role = "dual";
+ 		power-role = "dual";
+ 		try-power-role = "sink";
+-		source-pdos = <PDO_FIXED(5000, 1000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_USB_COMM)>;
++		source-pdos = <PDO_FIXED(5000, 1000,
++					 PDO_FIXED_DUAL_ROLE |
++					 PDO_FIXED_USB_COMM |
++					 PDO_FIXED_DATA_SWAP)>;
+ 		sink-pdos = <PDO_FIXED(5000, 2000,
+ 				       PDO_FIXED_DUAL_ROLE |
+ 				       PDO_FIXED_USB_COMM |
++				       PDO_FIXED_DATA_SWAP |
+ 				       PDO_FIXED_HIGHER_CAP)
+ 			     PDO_FIXED(9000, 1670, 0)>;
+ 		op-sink-microwatt = <10000000>;

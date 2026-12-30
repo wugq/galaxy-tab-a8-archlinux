@@ -4,7 +4,7 @@
 
 pkgname=linux-samsung-gta8
 pkgver=7.3.11
-pkgrel=9
+pkgrel=10
 pkgdesc='Linux for the Samsung Galaxy Tab A8 10.5 (2021)'
 arch=(aarch64)
 url='https://www.kernel.org'
@@ -87,6 +87,8 @@ source=(
   0073-dt-bindings-media-Add-the-VSP-of-the-Unisoc-UMS512.patch
   0074-media-sprd-Add-a-driver-for-the-VSP-video-decoder.patch
   0075-arm64-dts-sprd-gta8-Enable-the-VSP.patch
+  0076-usb-typec-sc27xx_pd-Follow-the-Rp-of-the-source.patch
+  0077-arm64-dts-sprd-gta8-Advertise-the-USB-data-role-swap.patch
 )
 sha256sums=(
   8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e
@@ -159,6 +161,8 @@ sha256sums=(
   1fbbbbd23ec72782f554568c7c6bdcd415a8e6fc77b75d9cec66f86929faf27a
   90d81c04c455b5b162f2d7e7c6058d926fb6af37c8dbfc3c6ae1a36c54d4d5a5
   857ee85d50643298161877420e552ad1462be6315a5fc8dcbba736b8b9fbc558
+  5e00d693bae709c2ab5c83b099ab081242b830bef2f25e28ed20f6e3f6b8d4ee
+  f9860181cc1fd97d0640bc6be27d390739a0c02c9f6c914a7df633d0e0f186fb
 )
 
 export KBUILD_BUILD_HOST=archlinux KBUILD_BUILD_USER=$pkgname

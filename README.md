@@ -12,8 +12,8 @@ The packaging and the defaults follow Nura.
 
 ## State
 
-The display, touchscreen, Wi-Fi, Bluetooth, speakers, microphones, GPS, suspend, and automatic rotation work.
-Headphones, the microSD slot, and USB devices are not tested.
+The display, touchscreen, Wi-Fi, Bluetooth, speakers, microphones, cameras, USB devices, GPS, suspend, and automatic rotation work.
+Headphones and the microSD slot are not tested.
 Vibration does not work.
 [Hardware](docs/03-hardware.md) has the complete list.
 

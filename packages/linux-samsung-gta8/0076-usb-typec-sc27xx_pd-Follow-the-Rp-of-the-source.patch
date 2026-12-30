@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Wed, 30 Dec 2026 04:58:08 +0000
+Subject: [PATCH] usb: typec: sc27xx_pd: Follow the Rp of the source
+
+With USB PD 3.0, a source changes its Rp to tell the sink whether it may
+start a message. The driver reads the Rp only when a cable is attached.
+When the source did not permit messages at that moment, TCPM waits
+forever, and a request to swap the data role fails with -EAGAIN.
+
+Enable the interrupt for a change of the Rp and report the new value. Do
+not reset the PD controller for it, because the contract stays valid.
+---
+--- a/drivers/usb/typec/tcpm/sc27xx_pd.c
++++ b/drivers/usb/typec/tcpm/sc27xx_pd.c
+@@ -85,6 +85,10 @@
+ /* Bit definitions for SC27XX_TYPEC_INT_EN register */
+ #define SC27XX_TYPEC_ATTACH_INT		BIT(0)
+ #define SC27XX_TYPEC_DETACH_INT		BIT(1)
++#define SC27XX_TYPEC_RP_CHANGE_INT	BIT(7)
++#define SC27XX_TYPEC_INT_ALL		(SC27XX_TYPEC_ATTACH_INT | \
++					 SC27XX_TYPEC_DETACH_INT | \
++					 SC27XX_TYPEC_RP_CHANGE_INT)
+ 
+ /* Bit definitions for SC27XX_TYPEC_STATUS register */
+ #define SC27XX_TYPEC_CURRENT_STATUS	GENMASK(4, 0)
+@@ -1506,6 +1510,29 @@
+ 	return 0;
+ }
+ 
++/*
++ * The source changes its Rp to tell a sink whether it may start a message.
++ * Only report the new value, the contract stays.
++ */
++static int sc27xx_pd_rp_change(struct sc27xx_pd *pd)
++{
++	u32 val;
++	int ret;
++
++	if (pd->state != SC27XX_ATTACHED_SNK)
++		return 0;
++
++	ret = regmap_read(pd->regmap, pd->typec_base + SC27XX_TYPEC_STATUS, &val);
++	if (ret)
++		return ret;
++
++	/* the detach interrupt handles the other states */
++	if ((val & SC27XX_TYPEC_CURRENT_STATUS) == SC27XX_ATTACHED_SNK)
++		sc27xx_cc_status(pd, val);
++
++	return 0;
++}
++
+ static irqreturn_t sc27xx_typec_irq(int irq, void *dev_id)
+ {
+ 	struct sc27xx_pd *pd = dev_id;
+@@ -1520,7 +1547,10 @@
+ 
+ 	regmap_write(pd->regmap, pd->typec_base + SC27XX_TYPEC_INT_CLR, event);
+ 
+-	ret = sc27xx_pd_check_vbus_cc_status(pd);
++	if (event & (SC27XX_TYPEC_ATTACH_INT | SC27XX_TYPEC_DETACH_INT))
++		ret = sc27xx_pd_check_vbus_cc_status(pd);
++	else
++		ret = sc27xx_pd_rp_change(pd);
+ 	if (ret < 0) {
+ 		dev_err(pd->dev, "failed to check status, ret = %d\n", ret);
+ 		goto out;
+@@ -1609,7 +1639,7 @@
+ static void sc27xx_typec_int_enable(struct sc27xx_pd *pd)
+ {
+ 	regmap_set_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_INT_EN,
+-			SC27XX_TYPEC_ATTACH_INT | SC27XX_TYPEC_DETACH_INT);
++			SC27XX_TYPEC_INT_ALL);
+ }
+ 
+ static void sc27xx_pd_detect_typec_work(struct work_struct *work)
+@@ -1774,7 +1804,7 @@
+ 	struct sc27xx_pd *pd = platform_get_drvdata(pdev);
+ 
+ 	regmap_clear_bits(pd->regmap, pd->typec_base + SC27XX_TYPEC_INT_EN,
+-			  SC27XX_TYPEC_ATTACH_INT | SC27XX_TYPEC_DETACH_INT);
++			  SC27XX_TYPEC_INT_ALL);
+ 	regmap_write(pd->regmap, pd->base + SC27XX_INT_EN, 0);
+ 	cancel_work_sync(&pd->typec_detect_work);
+ 	tcpm_unregister_port(pd->tcpm_port);

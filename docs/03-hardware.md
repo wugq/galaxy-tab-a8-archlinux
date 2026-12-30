@@ -26,7 +26,7 @@ Some names link to a page with details.
 | Battery gauge | SC2730 | `sc27xx-fgu` | Works |
 | Charger | SGM41542 | `sgm4154x-charger` | Works |
 | [USB network](hardware/usb.md) | | `musb-sprd` | Works |
-| [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Untested |
+| [USB devices (host mode)](hardware/usb.md) | | `musb-sprd`, `sc27xx-typec-pd` | Works |
 | [Suspend](hardware/suspend.md) | | | Works |
 | [Processor temperature](hardware/temperature.md) | | | Works |
 
