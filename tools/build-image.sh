@@ -71,7 +71,10 @@ install_packages() {
   sed -i "s/^DTB=.*/DTB=$GTA8_DTB/" "$root/etc/samsung-gta8/boot.conf"
   mkdir -p "$top/build/pkgcache"
   # Rebuilt local packages keep their version, do not take them from the cache.
-  rm -f "$top"/build/pkgcache/*-samsung-gta8*
+  local file
+  for file in "$top"/build/repo/*.pkg.tar.zst; do
+    rm -f "$top/build/pkgcache/${file##*/}"
+  done
   mapfile -t packages < <(sed 's/#.*//; /^\s*$/d' "$top/tools/image-packages.txt")
   pacman --config "$conf" --noconfirm --overwrite /etc/samsung-gta8/boot.conf \
     -Sy "${packages[@]}"

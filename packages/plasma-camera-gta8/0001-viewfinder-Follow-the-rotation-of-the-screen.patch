@@ -1,0 +1,197 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] viewfinder: Follow the rotation of the screen
+
+The rotation of the camera is given for the native orientation of the device.
+The viewfinder used only this value, so on a rotated screen the picture was
+turned: a tablet held sideways showed the scene lying on its side.
+
+Add the angle between the native and the present orientation of the screen in
+the viewfinder. The frames for the recorder do not change.
+
+QScreen::nativeOrientation() cannot be used on Wayland. It is derived from the
+geometry, which is already rotated. The physical size is the one of the panel,
+so its longer side tells the native orientation.
+
+---
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -8,6 +8,7 @@
+     main.cpp
+     plasmacamera.cpp
+     plasmacameramanager.cpp
++    screenrotation.cpp
+     softwareviewfinder.cpp
+     plasmacamera/converter.cpp
+     plasmacamera/image.cpp
+--- a/src/contents/ui/camera/Viewfinder.qml
++++ b/src/contents/ui/camera/Viewfinder.qml
+@@ -29,9 +29,17 @@
+         text: root.camera.available ? "" : i18n("Camera not available")
+     }
+ 
++    // The frames are right for the native orientation of the screen
++    ScreenRotation {
++        id: screenRotation
++        window: root.Window.window
++    }
++
+     VideoOutput {
+         id: viewfinder
+ 
++        orientation: screenRotation.angle
++
+         visible: root.camera.available && GraphicsInfo.api !== GraphicsInfo.Software
+         width: parent.width
+         height: parent.height
+@@ -45,7 +53,8 @@
+         sourceComponent: Component {
+             SoftwareViewfinder {
+                 image: root.captureSession.currentFrame
+-                imageRotation: root.captureSession.currentFrameRotation
++                // This item mirrors after the rotation, so the direction changes
++                imageRotation: (root.captureSession.currentFrameRotation + (imageMirrored ? 360 - screenRotation.angle : screenRotation.angle)) % 360
+                 imageMirrored: root.captureSession.currentFrameMirrored
+             }
+         }
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "plasmacamera.h"
+ #include "plasmacameramanager.h"
++#include "screenrotation.h"
+ #include "softwareviewfinder.h"
+ #include "camerasettings.h"
+ 
+@@ -116,6 +117,8 @@
+         "PlasmaCamera");
+     qmlRegisterType<PlasmaCameraManager>(URI, 1, 0,
+         "PlasmaCameraManager");
++    qmlRegisterType<ScreenRotation>(URI, 1, 0,
++        "ScreenRotation");
+     qmlRegisterType<SoftwareViewfinder>(URI, 1, 0,
+         "SoftwareViewfinder");
+ 
+--- /dev/null
++++ b/src/screenrotation.cpp
+@@ -0,0 +1,71 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "screenrotation.h"
++
++ScreenRotation::ScreenRotation(QObject *parent)
++    : QObject(parent)
++{
++}
++
++QQuickWindow *ScreenRotation::window() const
++{
++    return m_window;
++}
++
++void ScreenRotation::setWindow(QQuickWindow *window)
++{
++    if (m_window == window) {
++        return;
++    }
++
++    if (m_window) {
++        disconnect(m_window, nullptr, this, nullptr);
++    }
++    m_window = window;
++    if (m_window) {
++        connect(m_window, &QWindow::screenChanged, this, &ScreenRotation::updateScreen);
++    }
++    Q_EMIT windowChanged();
++
++    updateScreen();
++}
++
++int ScreenRotation::angle() const
++{
++    return m_angle;
++}
++
++void ScreenRotation::updateScreen()
++{
++    if (m_screen) {
++        disconnect(m_screen, nullptr, this, nullptr);
++    }
++    m_screen = m_window ? m_window->screen() : nullptr;
++    if (m_screen) {
++        connect(m_screen, &QScreen::orientationChanged, this, &ScreenRotation::updateAngle);
++        connect(m_screen, &QScreen::physicalSizeChanged, this, &ScreenRotation::updateAngle);
++    }
++
++    updateAngle();
++}
++
++void ScreenRotation::updateAngle()
++{
++    int angle = 0;
++
++    if (m_screen) {
++        // On Wayland, QScreen::nativeOrientation() follows the rotated geometry, so it
++        // cannot be used here. The physical size stays the one of the panel.
++        const QSizeF size = m_screen->physicalSize();
++        const Qt::ScreenOrientation native = size.height() > size.width() ? Qt::PortraitOrientation : Qt::LandscapeOrientation;
++        angle = m_screen->angleBetween(native, m_screen->orientation());
++    }
++
++    if (m_angle == angle) {
++        return;
++    }
++
++    m_angle = angle;
++    Q_EMIT angleChanged();
++}
+--- /dev/null
++++ b/src/screenrotation.h
+@@ -0,0 +1,45 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QObject>
++#include <QPointer>
++#include <QQuickWindow>
++#include <QScreen>
++
++/*!
++ * \brief Tells how far the content of the screen is turned against the device.
++ *
++ * The rotation of a camera is given for the native orientation of the device. A
++ * viewfinder has to add this angle, or it is wrong when the screen is rotated.
++ */
++class ScreenRotation : public QObject
++{
++    Q_OBJECT
++    Q_PROPERTY(QQuickWindow *window READ window WRITE setWindow NOTIFY windowChanged)
++    Q_PROPERTY(int angle READ angle NOTIFY angleChanged)
++
++public:
++    explicit ScreenRotation(QObject *parent = nullptr);
++
++    QQuickWindow *window() const;
++    void setWindow(QQuickWindow *window);
++
++    /*!
++     * Clockwise angle to add to the picture of a camera: 0, 90, 180, or 270.
++     */
++    int angle() const;
++
++Q_SIGNALS:
++    void windowChanged();
++    void angleChanged();
++
++private:
++    void updateScreen();
++    void updateAngle();
++
++    QPointer<QQuickWindow> m_window;
++    QPointer<QScreen> m_screen;
++    int m_angle = 0;
++};

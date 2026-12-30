@@ -1,0 +1,21 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] Keep the last orientation while the device is flat
+
+The orientation sensor reports FaceUp or FaceDown when the device looks down on
+a table, for example to take a photo of a document. This was taken as upright,
+so photos came out turned when the device was held sideways. Keep the last
+orientation instead, as KWin does for the screen.
+
+---
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -681,7 +681,7 @@
+     case QOrientationReading::Orientation::FaceDown:
+     case QOrientationReading::Orientation::Undefined:
+     default:
+-        m_orientationSensorDegrees = 0.0f;
++        // Flat devices have no upright direction. Keep the last one, like the screen does.
+         break;
+     }
+ }

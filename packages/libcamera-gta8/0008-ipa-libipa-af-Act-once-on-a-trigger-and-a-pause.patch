@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 03:40:35 +0000
+Subject: [PATCH] ipa: libipa: af: Act once on a trigger and a pause
+
+queueRequest() compared the new mode with a reference to itself, so the
+search never started again after manual focus. It also kept the last
+trigger: with AfModeAuto one AfTriggerStart then gave a continuous search,
+and a deferred pause started a scan again in each request.
+
+Compare with a copy of the old mode, use the trigger only in the request
+that brings it, and let a deferred pause only finish a scan that runs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/ipa/libipa/af.cpp | 44 ++++++++++++++++++-------------------------
+ src/ipa/libipa/af.h   |  1 -
+ 2 files changed, 18 insertions(+), 27 deletions(-)
+
+diff --git a/src/ipa/libipa/af.cpp b/src/ipa/libipa/af.cpp
+index 6c075f2..4b60425 100644
+--- a/src/ipa/libipa/af.cpp
++++ b/src/ipa/libipa/af.cpp
+@@ -359,7 +359,6 @@ void AfAlgorithmBase::configure(af::ActiveState &state, ControlInfoMap::Map &foc
+ 	/* The default values of autofocus controls. */
+ 	state.controls.mode = controls::AfModeContinuous;
+ 	state.controls.pause = controls::AfPauseResume;
+-	state.controls.trigger = controls::AfTriggerCancel;
+ 
+ 	const auto it = lensControls.find(V4L2_CID_FOCUS_ABSOLUTE);
+ 	if (it != lensControls.end()) {
+@@ -402,62 +401,55 @@ void AfAlgorithmBase::queueRequest(af::ActiveState &state, const ControlList &co
+ 	if (state.mode == af::AfMode::None)
+ 		return;
+ 
+-	const auto &origMode = state.mode;
++	const af::AfMode origMode = state.mode;
++	bool restart = false;
+ 
+ 	const auto &afMode = controls.get(controls::AfMode);
+ 	if (afMode)
+-		state.controls.mode = afMode.value();
++		state.controls.mode = *afMode;
+ 	const auto &afPause = controls.get(controls::AfPause);
+ 	if (afPause)
+-		state.controls.pause = afPause.value();
++		state.controls.pause = *afPause;
++	/* The trigger is an event, it must not act again in later requests. */
+ 	const auto &afTrigger = controls.get(controls::AfTrigger);
+-	if (afTrigger)
+-		state.controls.trigger = afTrigger.value();
++
+ 	switch (state.controls.mode) {
+ 	case controls::AfModeManual:
+ 		state.mode = af::AfMode::Manual;
+ 		break;
+ 	case controls::AfModeContinuous:
+-		switch (state.controls.pause) {
+-		case controls::AfPauseImmediate:
+-			state.mode = af::AfMode::Manual;
+-			break;
+-		case controls::AfPauseResume:
++		if (state.controls.pause == controls::AfPauseResume) {
+ 			/**
+ 			 * \todo This can reset the focus currently. It should continue from
+ 			 * the current focus point instead. Starting from the current point
+ 			 * rather than resetting is generally desirable.
+ 			 */
+ 			state.mode = af::AfMode::Auto;
+-			break;
+-		case controls::AfPauseDeferred:
++			restart = origMode == af::AfMode::Manual;
++		} else if (state.controls.pause == controls::AfPauseImmediate ||
++			   state.stable || origMode == af::AfMode::Manual) {
++			state.mode = af::AfMode::Manual;
++		} else {
++			/* AfPauseDeferred lets a running scan finish. */
+ 			state.mode = af::AfMode::Once;
+-			break;
+-		default:
+-			LOG(Af, Warning) << "Unexpected AfPause value " << afPause.value();
+ 		}
+ 		break;
+ 	case controls::AfModeAuto:
+-		switch (state.controls.trigger) {
+-		case controls::AfTriggerStart:
++		if (afTrigger == controls::AfTriggerStart) {
+ 			state.mode = af::AfMode::Once;
+-			break;
+-		case controls::AfTriggerCancel:
++			restart = true;
++		} else if (afTrigger == controls::AfTriggerCancel ||
++			   origMode != af::AfMode::Once) {
+ 			state.mode = af::AfMode::Manual;
+-			break;
+-		default:
+-			LOG(Af, Warning) << "Unexpected AfTrigger value " << afTrigger.value();
+ 		}
+ 		break;
+-	default:
+-		LOG(Af, Warning) << "Unexpected AfMode value " << afMode.value();
+ 	}
+ 
+ 	if (state.mode == af::AfMode::Manual) {
+ 		const auto &lensPosition = controls.get(controls::LensPosition);
+ 		if (lensPosition)
+ 			state.focus = focus_ = lensPosition.value();
+-	} else if (origMode == af::AfMode::Manual) {
++	} else if (restart) {
+ 		afReset(state, true);
+ 	}
+ }
+diff --git a/src/ipa/libipa/af.h b/src/ipa/libipa/af.h
+index d4e975e..4ee668c 100644
+--- a/src/ipa/libipa/af.h
++++ b/src/ipa/libipa/af.h
+@@ -37,7 +37,6 @@ struct ActiveState {
+ 	struct {
+ 		int mode;
+ 		int pause;
+-		int trigger;
+ 	} controls;
+ };
+ 

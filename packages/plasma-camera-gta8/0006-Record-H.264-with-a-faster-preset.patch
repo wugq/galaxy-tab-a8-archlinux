@@ -1,0 +1,151 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] Record H.264 with a faster preset and a limit of the bit rate
+
+This is a workaround. Drop the patch when Qt has an option for the preset.
+
+QMediaRecorder has no option for the speed of an encoder, and Qt opens x264 with
+the preset "medium". A tablet with two Cortex-A75 and six Cortex-A55 records
+1280x960 with only 11 frames per second that way.
+
+Set the preset "ultrafast", with CABAC and the 8x8 transform. Do this in an own
+avcodec_open2(), which the plugin of Qt finds before the one of FFmpeg.
+
+Noise in a dim room gave files of 29 Mbit/s. Limit the bit rate to 0.4 bits for
+each pixel, which is 12 Mbit/s for 1280x960 with 24 frames per second. The bit
+rate of QMediaRecorder is a target in place of the quality, not a limit.
+
+---
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -8,6 +8,7 @@
+     main.cpp
+     plasmacamera.cpp
+     plasmacameramanager.cpp
++    encoderspeed.cpp
+     recorderbuffer.cpp
+     screenrotation.cpp
+     softwareviewfinder.cpp
+@@ -39,6 +40,9 @@
+         LibExiv2::LibExiv2
+ )
+ 
++# The plugin of Qt has to find our avcodec_open2() first, see encoderspeed.cpp
++target_link_options(plasma-camera PRIVATE -Wl,--export-dynamic-symbol=avcodec_open2)
++
+ find_package(PkgConfig)
+ pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET libcamera)
+ include_directories(${CMAKE_SOURCE_DIR} ${LIBCAMERA_INCLUDE_DIRS})
+--- /dev/null
++++ b/src/encoderspeed.cpp
+@@ -0,0 +1,73 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++/*
++ * PROVISIONAL: this is a workaround. Remove it when Qt can set the preset of x264.
++ *
++ * Make x264 fast enough for a tablet, and limit the bit rate.
++ *
++ * QMediaRecorder has no option for the speed of an encoder, and Qt opens x264 with its
++ * default preset "medium". That needs about ten times the time of the settings below.
++ *
++ * Qt has a bit rate only as the target of a whole video, in place of the quality. Then
++ * also a still picture gets that many bits. Here the quality stays, with an upper limit.
++ *
++ * The FFmpeg plugin of Qt calls avcodec_open2(). The dynamic linker looks in the program
++ * first, so it finds this function. It adds the settings and calls the real one. Without
++ * the types of FFmpeg there is no dependency on its version: the function has the same
++ * arguments since 2011, and the name is the first member of AVCodec.
++ */
++
++#include "encoderspeed.h"
++
++#include <atomic>
++#include <cstdio>
++#include <cstring>
++#include <dlfcn.h>
++
++struct AVCodecContext;
++struct AVDictionary;
++struct AVCodec {
++    const char *name;
++};
++
++namespace
++{
++std::atomic<int> bitRateLimit = 0;
++}
++
++void setX264BitRateLimit(int kbits)
++{
++    bitRateLimit = kbits;
++}
++
++extern "C" __attribute__((visibility("default"))) int avcodec_open2(AVCodecContext *context, const AVCodec *codec, AVDictionary **options)
++{
++    // The library of the caller knows the right FFmpeg
++    void *library = nullptr;
++    Dl_info caller;
++    if (dladdr(__builtin_return_address(0), &caller)) {
++        library = dlopen(caller.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
++    }
++    if (!library) {
++        return -1;
++    }
++    const auto open = reinterpret_cast<decltype(&avcodec_open2)>(dlsym(library, "avcodec_open2"));
++    const auto set = reinterpret_cast<int (*)(AVDictionary **, const char *, const char *, int)>(dlsym(library, "av_dict_set"));
++    dlclose(library); // It stays loaded, the caller is in it
++
++    if (!open) {
++        return -1;
++    }
++    if (set && options && codec && std::strcmp(codec->name, "libx264") == 0) {
++        // "ultrafast" switches these two off. They cost little and make the file much smaller.
++        set(options, "preset", "ultrafast", 0);
++        char params[96] = "cabac=1:8x8dct=1";
++        if (const int limit = bitRateLimit; limit > 0) {
++            // The buffer is one second
++            std::snprintf(params, sizeof(params), "cabac=1:8x8dct=1:vbv-maxrate=%d:vbv-bufsize=%d", limit, limit);
++        }
++        set(options, "x264-params", params, 0);
++    }
++    return open(context, codec, options);
++}
+--- /dev/null
++++ b/src/encoderspeed.h
+@@ -0,0 +1,9 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++/*!
++ * \brief Set the highest bit rate for the next H.264 video, in kbit/s. 0 is no limit.
++ */
++void setX264BitRateLimit(int kbits);
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -7,6 +7,7 @@
+ #include "camerasettings.h"
+ #include "plasmacamera/path.h"
+ #include "plasmacameramanager.h"
++#include "encoderspeed.h"
+ #include "recorderbuffer.h"
+ 
+ #include <exiv2/exiv2.hpp>
+@@ -194,6 +195,14 @@
+     metaData.insert(QMediaMetaData::Date, QDateTime::currentDateTime());
+     m_recorder->setMetaData(metaData);
+ 
++    // Noise in dark scenes makes the files very large. 0.4 bits for each pixel are
++    // 12 Mbit/s for 1280x960 with 24 frames per second.
++    QSize size = m_recorder->videoResolution();
++    if (size.isEmpty()) {
++        size = m_videoFrame.size();
++    }
++    setX264BitRateLimit(qRound(size.width() * size.height() * m_videoRecordingFps * 0.4 / 1000));
++
+     m_recorder->record();
+ }
+ 

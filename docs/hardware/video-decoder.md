@@ -10,7 +10,7 @@ It has its own IOMMU, power domain, and clock.
 The driver `sprd-vsp` decodes H.264: Constrained Baseline, Main, and High, progressive, with 8 bits and 4:2:0.
 The largest size is 1920x1088, or 1088x1920 for portrait video.
 It is a stateless V4L2 decoder, so an application needs a program that reads the headers of the stream.
-For Firefox and other applications with VA-API, this is the package `libva-driver-samsung-gta8`, which is not in the image.
+For Firefox and other applications with VA-API, this is the package `libva-driver-samsung-gta8`.
 It also sets the defaults of Firefox so that YouTube sends H.264 instead of VP9 or AV1.
 A value that is set in `about:config` has priority.
 

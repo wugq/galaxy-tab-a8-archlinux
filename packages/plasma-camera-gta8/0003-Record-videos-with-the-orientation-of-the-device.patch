@@ -1,0 +1,120 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] Record videos with the orientation of the device
+
+Videos had no rotation at all. The rotation was set with
+QVideoFrame::setRotation(), which is for displaying only, and in the metadata,
+which the FFmpeg backend of Qt does not write. So a video of a camera that is
+mounted at 90 degrees was played turned, also when it was taken upright.
+
+Give the recorder its own frames with the rotation in their format, where the
+FFmpeg backend reads it. Add the orientation of the device at the start of the
+recording. The image data is shared, there is no copy.
+
+QAbstractVideoBuffer is public since Qt 6.8.
+
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3,7 +3,7 @@
+ 
+ cmake_minimum_required(VERSION 3.16)
+ set(KF_MIN_VERSION "6.0.0")
+-set(QT_MIN_VERSION "6.6.0")
++set(QT_MIN_VERSION "6.8.0")
+ 
+ # KDE Application Version, managed by release script
+ set (RELEASE_SERVICE_VERSION_MAJOR "26")
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-FileCopyrightText: 2025 Devin Lin <devin@kde.org>
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <QAbstractVideoBuffer>
+ #include <QSize>
+ 
+ #include "camerasettings.h"
+@@ -189,6 +190,7 @@
+     // Set the correct rotation metadata prior to recording
+     QMediaMetaData metaData;
+     metaData.insert(QMediaMetaData::Orientation, outputOrientationDegrees());
++    m_recordingSensorDegrees = m_orientationSensorDegrees;
+     metaData.insert(QMediaMetaData::Date, QDateTime::currentDateTime());
+     m_recorder->setMetaData(metaData);
+ 
+@@ -511,6 +513,48 @@
+     Q_EMIT isRecordingVideoChanged();
+ }
+ 
++/*!
++ * An image for the recorder. The recorder takes the rotation only from the format of a
++ * frame: QVideoFrame::setRotation() is for displaying, and the FFmpeg backend does not
++ * write QMediaMetaData::Orientation.
++ */
++class RecorderBuffer : public QAbstractVideoBuffer
++{
++public:
++    RecorderBuffer(const QImage &image, int rotation, bool mirrored)
++        : m_image(image)
++    {
++        if (QVideoFrameFormat::pixelFormatFromImageFormat(m_image.format()) == QVideoFrameFormat::Format_Invalid) {
++            m_image.convertTo(QImage::Format_RGB32);
++        }
++
++        m_format = QVideoFrameFormat(m_image.size(), QVideoFrameFormat::pixelFormatFromImageFormat(m_image.format()));
++        m_format.setRotation(static_cast<QtVideo::Rotation>(rotation % 360));
++        m_format.setMirrored(mirrored);
++    }
++
++    MapData map(QVideoFrame::MapMode mode) override
++    {
++        MapData data;
++        if (mode == QVideoFrame::ReadOnly) {
++            data.planeCount = 1;
++            data.bytesPerLine[0] = m_image.bytesPerLine();
++            data.data[0] = const_cast<uchar *>(m_image.constBits());
++            data.dataSize[0] = m_image.sizeInBytes();
++        }
++        return data;
++    }
++
++    QVideoFrameFormat format() const override
++    {
++        return m_format;
++    }
++
++private:
++    QImage m_image;
++    QVideoFrameFormat m_format;
++};
++
+ void PlasmaCameraManager::processViewfinderFrame(const QImage &image)
+ {
+     if (image.isNull()) {
+@@ -545,8 +589,12 @@
+     // Add to sink
+     m_videoSink->setVideoFrame(frame);
+ 
+-    // Set as video frame for video recording
+-    m_videoFrame = std::move(frame);
++    // Set as video frame for video recording, with the orientation of the device. The
++    // frame is mirrored after the rotation, this changes the direction.
++    const int rotation = m_plasmaCamera->softwareRotationDegrees();
++    const bool mirrored = m_plasmaCamera->mirrorOutput();
++    const int deviceRotation = qRound(isRecordingVideo() ? m_recordingSensorDegrees : m_orientationSensorDegrees);
++    m_videoFrame = QVideoFrame(std::make_unique<RecorderBuffer>(image, rotation + (mirrored ? 360 - deviceRotation : deviceRotation), mirrored));
+     m_frameRecorded = false;
+ }
+ 
+--- a/src/plasmacameramanager.h
++++ b/src/plasmacameramanager.h
+@@ -288,6 +288,8 @@
+     // Device orientation for correct rotation
+     QOrientationSensor m_orientationSensor;
+     float m_orientationSensorDegrees = 0.0f;
++    // The orientation of a video does not change while it is recorded
++    float m_recordingSensorDegrees = 0.0f;
+ 
+     // internal
+     Settings m_settings;

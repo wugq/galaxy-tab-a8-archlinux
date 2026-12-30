@@ -1,0 +1,79 @@
+# Maintainer: wugq <wugq.dev@gmail.com>
+#
+# The camera application of KDE with patches for the orientation of pictures and videos, and
+# for videos that other devices can play. The own name keeps it when Arch Linux ARM has a
+# newer version.
+
+pkgname=plasma-camera-gta8
+_name=plasma-camera
+pkgver=26.12.0
+pkgrel=1
+pkgdesc='Camera application for Plasma Mobile, with patches for orientation and videos'
+arch=(aarch64)
+url='https://apps.kde.org/plasma.camera/'
+license=(GPL-3.0-or-later)
+depends=(
+  exiv2
+  glibc
+  kconfig
+  kcoreaddons
+  ki18n
+  kirigami
+  kirigami-addons
+  libcamera
+  libgcc
+  libstdc++
+  qt6-base
+  qt6-declarative
+  qt6-multimedia
+  qt6-sensors
+)
+makedepends=(
+  extra-cmake-modules
+  ffmpeg
+  qt6-svg
+  vulkan-headers
+)
+provides=("$_name=$pkgver")
+conflicts=("$_name")
+# cmake strips, as the strip of the host does not know aarch64
+options=(!strip !debug)
+source=(
+  "https://download.kde.org/stable/release-service/$pkgver/src/$_name-$pkgver.tar.xz"
+  0001-viewfinder-Follow-the-rotation-of-the-screen.patch
+  0002-Keep-the-last-orientation-while-the-device-is-flat.patch
+  0003-Record-videos-with-the-orientation-of-the-device.patch
+  0004-Fix-upside-down-photos-of-some-front-cameras.patch
+  0005-Record-videos-as-YUV-4-2-0.patch
+  0006-Record-H.264-with-a-faster-preset.patch
+)
+sha256sums=(
+  66b789e68d50abdb049cf23b9addc2bfa66bea0a4cb17ec0f42e98332a7a6a90
+  726fea44cbb6653e6204444b140ddf24c16da108793c75c76428173b626892b8
+  4218f24bfe325054e8c0c6c0c5647c4df0a7a6d7650dad9858df1873f71b97e3
+  b07d77aaee8354f5929ab0b0a11095910a30557cad6193b950781e1722edf41d
+  87012af298f1a73dcb314327f7fc8dd0b705fd6d3a3e54d0673dcb433e24078b
+  84949f9bc182125890d58b48ecacaf680d1c5129606ac8928b4e380eb5af74bd
+  c0c8b90e9c3a2eb82126410861b69369ea618fa44526564b2363bb05c0d23a6a
+)
+
+prepare() {
+  local _patch
+  cd "$_name-$pkgver"
+  for _patch in ../*.patch; do
+    patch -Np1 -i "$_patch"
+  done
+}
+
+build() {
+  cmake -S "$_name-$pkgver" -B build -G Ninja \
+    ${GTA8_CMAKE_TOOLCHAIN:+--toolchain "$GTA8_CMAKE_TOOLCHAIN"} \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_TESTING=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build --strip
+}

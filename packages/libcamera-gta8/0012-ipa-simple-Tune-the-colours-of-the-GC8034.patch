@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 04:42:15 +0000
+Subject: [PATCH] ipa: simple: Tune the colours of the GC8034
+
+Add a colour correction matrix for daylight. Lower the exposure, so that
+bright parts clip less.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/ipa/simple/data/gc8034.yaml | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/ipa/simple/data/gc8034.yaml b/src/ipa/simple/data/gc8034.yaml
+index eb95fdd..208ab1a 100644
+--- a/src/ipa/simple/data/gc8034.yaml
++++ b/src/ipa/simple/data/gc8034.yaml
+@@ -6,8 +6,17 @@ algorithms:
+   - BlackLevel:
+   - Af:
+   - Awb:
++  # Measured on a Galaxy Tab A8 in daylight against a Pixel 3a. Other light
++  # needs its own matrix.
++  - Ccm:
++      ccms:
++        - ct: 6500
++          ccm: [ 1.29, -0.10, -0.19,
++                 -0.24, 1.78, -0.54,
++                 -0.05, -0.54, 1.59 ]
+   - Adjust:
+   - Agc:
++      exposureTarget: 1.6
+ options:
+   # Larger pictures do not reach 30 fps on a Cortex-A75 with a Mali-G52.
+   max_output_width: 1280

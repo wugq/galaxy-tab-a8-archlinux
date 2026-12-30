@@ -26,7 +26,10 @@ export SRCDEST=$top/dl BUILDDIR=$top/build/makepkg PKGDEST=$top/build/repo
 export TMPDIR=$top/build/tmp
 export GTA8_FIRMWARE=$top/firmware
 # For the packages that link with libraries of the tablet
-[[ $(uname -m) == aarch64 ]] || export GTA8_MESON_CROSS=$top/tools/meson-aarch64.ini
+if [[ $(uname -m) != aarch64 ]]; then
+  export GTA8_MESON_CROSS=$top/tools/meson-aarch64.ini
+  export GTA8_CMAKE_TOOLCHAIN=$top/tools/cmake-aarch64.cmake
+fi
 export MAKEFLAGS=${MAKEFLAGS:--j$(nproc)}
 
 for pkg in "$@"; do

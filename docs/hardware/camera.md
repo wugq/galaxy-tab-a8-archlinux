@@ -20,9 +20,8 @@ The rear camera has a GT9769 focus driver at address 0x0e.
 ## State
 
 Both cameras deliver pictures.
-Applications need the packages `libcamera` and `libcamera-ipa` of this repository, which are not in the image.
-They replace those of Arch Linux ARM and add the camera interface, the image sensors, and autofocus.
-A newer version from Arch Linux ARM replaces them during an update, and the cameras then do not work in applications.
+Applications need the package `libcamera-gta8` of this repository.
+It replaces `libcamera` and `libcamera-ipa` of Arch Linux ARM, and adds the camera interface, the image sensors, and autofocus.
 
 With test packages that have the same patches, a camera application showed the pictures of both cameras upright.
 The results below also come from these packages.
@@ -71,13 +70,13 @@ It shows the live picture of one camera, and these values:
 1. Build the packages on the computer:
 
    ```
-   % tools/build-packages.sh libcamera gta8-cameratest
+   % tools/build-packages.sh libcamera-gta8 gta8-cameratest
    ```
 
-2. Copy the packages `libcamera`, `libcamera-ipa`, and `gta8-cameratest` from `build/repo/` to the tablet and install them there:
+2. Copy the packages `libcamera-gta8` and `gta8-cameratest` from `build/repo/` to the tablet and install them there:
 
    ```
-   # pacman -U libcamera-*.pkg.tar.zst gta8-cameratest-*.pkg.tar.zst
+   # pacman -U libcamera-gta8-*.pkg.tar.zst gta8-cameratest-*.pkg.tar.zst
    ```
 
 3. Start **Camera Test** in the application list.

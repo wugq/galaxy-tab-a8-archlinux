@@ -1,0 +1,242 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] Record videos as YUV 4:2:0
+
+The FFmpeg backend of Qt takes the format of the encoder that is closest to the
+one of the frames. The frames are RGB, so H.264 videos became YUV 4:4:4 with the
+profile "High 4:4:4 Predictive". Many players and hardware decoders cannot play
+that, and it needs more time and memory.
+
+Give the recorder NV12 frames. They are converted when the encoder asks for the
+data, in its thread, so the preview does not wait and only recorded frames cost
+time. The colours are now marked as BT.709 with video range.
+
+---
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -8,6 +8,7 @@
+     main.cpp
+     plasmacamera.cpp
+     plasmacameramanager.cpp
++    recorderbuffer.cpp
+     screenrotation.cpp
+     softwareviewfinder.cpp
+     plasmacamera/converter.cpp
+@@ -22,6 +23,8 @@
+ 
+ add_executable(plasma-camera ${plasma-camera_SRCS})
+ target_compile_options(plasma-camera PUBLIC -fexceptions)
++# Let the compiler use vector instructions for the colour conversion
++set_source_files_properties(recorderbuffer.cpp PROPERTIES COMPILE_OPTIONS -O3)
+ target_link_libraries(
+         plasma-camera
+         Qt::Core
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -2,12 +2,12 @@
+ // SPDX-FileCopyrightText: 2025 Devin Lin <devin@kde.org>
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+-#include <QAbstractVideoBuffer>
+ #include <QSize>
+ 
+ #include "camerasettings.h"
+ #include "plasmacamera/path.h"
+ #include "plasmacameramanager.h"
++#include "recorderbuffer.h"
+ 
+ #include <exiv2/exiv2.hpp>
+ #include <memory>
+@@ -513,48 +513,6 @@
+     Q_EMIT isRecordingVideoChanged();
+ }
+ 
+-/*!
+- * An image for the recorder. The recorder takes the rotation only from the format of a
+- * frame: QVideoFrame::setRotation() is for displaying, and the FFmpeg backend does not
+- * write QMediaMetaData::Orientation.
+- */
+-class RecorderBuffer : public QAbstractVideoBuffer
+-{
+-public:
+-    RecorderBuffer(const QImage &image, int rotation, bool mirrored)
+-        : m_image(image)
+-    {
+-        if (QVideoFrameFormat::pixelFormatFromImageFormat(m_image.format()) == QVideoFrameFormat::Format_Invalid) {
+-            m_image.convertTo(QImage::Format_RGB32);
+-        }
+-
+-        m_format = QVideoFrameFormat(m_image.size(), QVideoFrameFormat::pixelFormatFromImageFormat(m_image.format()));
+-        m_format.setRotation(static_cast<QtVideo::Rotation>(rotation % 360));
+-        m_format.setMirrored(mirrored);
+-    }
+-
+-    MapData map(QVideoFrame::MapMode mode) override
+-    {
+-        MapData data;
+-        if (mode == QVideoFrame::ReadOnly) {
+-            data.planeCount = 1;
+-            data.bytesPerLine[0] = m_image.bytesPerLine();
+-            data.data[0] = const_cast<uchar *>(m_image.constBits());
+-            data.dataSize[0] = m_image.sizeInBytes();
+-        }
+-        return data;
+-    }
+-
+-    QVideoFrameFormat format() const override
+-    {
+-        return m_format;
+-    }
+-
+-private:
+-    QImage m_image;
+-    QVideoFrameFormat m_format;
+-};
+-
+ void PlasmaCameraManager::processViewfinderFrame(const QImage &image)
+ {
+     if (image.isNull()) {
+--- /dev/null
++++ b/src/recorderbuffer.cpp
+@@ -0,0 +1,103 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "recorderbuffer.h"
++
++namespace
++{
++// BT.709 with video range, in 1/256. R is the place of red in a pixel, blue is at 2 - R.
++template<int R>
++void convertLuma(const uchar *__restrict src, uchar *__restrict dst, int width)
++{
++    for (int x = 0; x < width; x++) {
++        const int r = src[4 * x + R];
++        const int g = src[4 * x + 1];
++        const int b = src[4 * x + 2 - R];
++        dst[x] = (47 * r + 157 * g + 16 * b + 16 * 256 + 128) >> 8;
++    }
++}
++
++// One value for the mean of 2x2 pixels
++template<int R>
++void convertChroma(const uchar *__restrict src0, const uchar *__restrict src1, uchar *__restrict dst, int pairs)
++{
++    for (int x = 0; x < pairs; x++) {
++        const int r = src0[8 * x + R] + src0[8 * x + 4 + R] + src1[8 * x + R] + src1[8 * x + 4 + R];
++        const int g = src0[8 * x + 1] + src0[8 * x + 5] + src1[8 * x + 1] + src1[8 * x + 5];
++        const int b = src0[8 * x + 2 - R] + src0[8 * x + 6 - R] + src1[8 * x + 2 - R] + src1[8 * x + 6 - R];
++        dst[2 * x] = (-26 * r - 86 * g + 112 * b + 128 * 1024 + 512) >> 10;
++        dst[2 * x + 1] = (112 * r - 102 * g - 10 * b + 128 * 1024 + 512) >> 10;
++    }
++}
++
++template<int R>
++void convertToNv12(const QImage &image, uchar *dst, int stride)
++{
++    const int width = image.width();
++    const int height = image.height();
++    uchar *chroma = dst + qsizetype(stride) * height;
++
++    for (int y = 0; y < height; y++) {
++        convertLuma<R>(image.constScanLine(y), dst + qsizetype(stride) * y, width);
++    }
++    for (int y = 0; y < height; y += 2) {
++        convertChroma<R>(image.constScanLine(y), image.constScanLine(y + 1), chroma + qsizetype(stride) * (y / 2), width / 2);
++    }
++}
++}
++
++RecorderBuffer::RecorderBuffer(const QImage &image, int rotation, bool mirrored)
++    : m_image(image)
++    // NV12 has one colour for 2x2 pixels, so leave out an odd line
++    , m_format(QSize(image.width() & ~1, image.height() & ~1), QVideoFrameFormat::Format_NV12)
++{
++    m_format.setColorSpace(QVideoFrameFormat::ColorSpace_BT709);
++    m_format.setColorTransfer(QVideoFrameFormat::ColorTransfer_BT709);
++    m_format.setColorRange(QVideoFrameFormat::ColorRange_Video);
++    m_format.setRotation(static_cast<QtVideo::Rotation>(rotation % 360));
++    m_format.setMirrored(mirrored);
++}
++
++QAbstractVideoBuffer::MapData RecorderBuffer::map(QVideoFrame::MapMode mode)
++{
++    MapData data;
++    if (mode != QVideoFrame::ReadOnly) {
++        return data;
++    }
++
++    const int stride = m_format.frameWidth();
++    const int height = m_format.frameHeight();
++
++    if (m_data.isEmpty()) {
++        if (m_image.format() != QImage::Format_RGBX8888) {
++            m_image.convertTo(QImage::Format_RGB32);
++        }
++        if (m_image.size() != m_format.frameSize()) {
++            m_image = m_image.copy(QRect(QPoint(), m_format.frameSize()));
++        }
++
++        m_data.resize(qsizetype(stride) * height * 3 / 2);
++        uchar *dst = reinterpret_cast<uchar *>(m_data.data());
++        // Red is the first byte of RGBX8888, and the third of RGB32 (little endian)
++        if (m_image.format() == QImage::Format_RGBX8888) {
++            convertToNv12<0>(m_image, dst, stride);
++        } else {
++            convertToNv12<2>(m_image, dst, stride);
++        }
++        m_image = QImage();
++    }
++
++    data.planeCount = 2;
++    data.bytesPerLine[0] = stride;
++    data.bytesPerLine[1] = stride;
++    data.data[0] = reinterpret_cast<uchar *>(m_data.data());
++    data.data[1] = data.data[0] + qsizetype(stride) * height;
++    data.dataSize[0] = stride * height;
++    data.dataSize[1] = stride * height / 2;
++    return data;
++}
++
++QVideoFrameFormat RecorderBuffer::format() const
++{
++    return m_format;
++}
+--- /dev/null
++++ b/src/recorderbuffer.h
+@@ -0,0 +1,35 @@
++// SPDX-FileCopyrightText: 2026 The plasma-camera authors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <QAbstractVideoBuffer>
++#include <QByteArray>
++#include <QImage>
++
++/*!
++ * \brief An image for the recorder, as NV12.
++ *
++ * The recorder takes the rotation only from the format of a frame:
++ * QVideoFrame::setRotation() is for displaying, and the FFmpeg backend does not write
++ * QMediaMetaData::Orientation.
++ *
++ * The recorder chooses the format of the video that is closest to the one of the frames.
++ * For RGB this is YUV 4:4:4, which many players and hardware decoders cannot play.
++ *
++ * The image is converted when the recorder maps the frame. This is in the thread of the
++ * encoder, and only for frames that are encoded.
++ */
++class RecorderBuffer : public QAbstractVideoBuffer
++{
++public:
++    RecorderBuffer(const QImage &image, int rotation, bool mirrored);
++
++    MapData map(QVideoFrame::MapMode mode) override;
++    QVideoFrameFormat format() const override;
++
++private:
++    QImage m_image;
++    QByteArray m_data;
++    QVideoFrameFormat m_format;
++};

@@ -1,0 +1,40 @@
+From: wugq <wugq.dev@gmail.com>
+Date: Tue, 29 Dec 2026 06:20:00 +0000
+Subject: [PATCH] Fix upside down photos of some front cameras
+
+QImage::mirrored() flips top and bottom by default, and it was called before
+the rotation. That gives a mirrored upright photo only for cameras that are
+mounted at 90 or 270 degrees. With 0 or 180 degrees the photo was upside down.
+
+Rotate first and then flip left and right, as the viewfinder does.
+
+---
+--- a/src/plasmacameramanager.cpp
++++ b/src/plasmacameramanager.cpp
+@@ -610,17 +610,19 @@
+ 
+     QImage image = frames.head();
+ 
+-    // Flip image if requested
+-    if (m_plasmaCamera->mirrorOutput()) {
+-        image = image.mirrored(); // Deprecated, replace with image.flipped() once we are on Qt 6.9
+-    }
+-
+     // Do software rotation
+     // From testing, most drivers don't seem to implement hardware orientation correctly (CameraConfiguration::orientation),
+     // it either isn't supported or just crashes. So we will just use software rotation for best hardware compatibility.
+     QTransform transform;
+-    transform.rotate(outputOrientationDegrees());
+-    image = image.transformed(transform);
++    if (m_plasmaCamera->mirrorOutput()) {
++        // Mirror left and right as in the viewfinder. This is after the rotation, so the
++        // orientation of the device counts in the other direction.
++        transform.rotate(m_plasmaCamera->softwareRotationDegrees() - m_orientationSensorDegrees);
++        image = image.transformed(transform).mirrored(true, false); // Deprecated, replace with image.flipped() once we are on Qt 6.9
++    } else {
++        transform.rotate(outputOrientationDegrees());
++        image = image.transformed(transform);
++    }
+ 
+     // TODO: set format and quality
+     qDebug() << "saving image to " << fileName;

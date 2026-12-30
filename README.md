@@ -13,7 +13,6 @@ The packaging and the defaults follow Nura.
 ## State
 
 The display, touchscreen, Wi-Fi, Bluetooth, speakers, microphones, GPS, suspend, and automatic rotation work.
-The cameras and the video decoder work with packages that are not in the image.
 Headphones, the microSD slot, and USB devices are not tested.
 Vibration does not work.
 [Hardware](docs/03-hardware.md) has the complete list.
@@ -57,9 +56,10 @@ They are not a part of the official Linux kernel, and its maintainers did not re
 | `packages/firmware-samsung-gta8` | Firmware of the tablet |
 | `packages/device-samsung-gta8` | Boot image, network, Bluetooth, and audio settings |
 | `packages/device-samsung-gta8-plasma-mobile` | Plasma Mobile session and defaults |
-| `packages/libcamera` | libcamera of Arch Linux ARM with the cameras of the tablet, not in the image |
-| `packages/libva-driver-samsung-gta8` | VA-API driver for the video decoder, not in the image |
-| `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver, not in the image |
+| `packages/libcamera-gta8` | libcamera of Arch Linux ARM with the cameras of the tablet |
+| `packages/libva-driver-samsung-gta8` | VA-API driver for the video decoder |
+| `packages/plasma-camera-gta8` | Camera application of KDE with correct orientation and videos that other devices play |
+| `packages/gta8-gnss-assist` | Faster first position of the GNSS receiver |
 | `packages/gta8-mode-switch` | Switch between the tablet mode and the Plasma desktop, with the maintainer's choices for the desktop, not in the image |
 | `packages/gta8-gpstest` | Test program for the GNSS receiver, not in the image |
 | `packages/gta8-cameratest` | Test program for the cameras, not in the image |
@@ -100,7 +100,8 @@ The patches have the licenses of the software that they change:
 | --- | --- |
 | `packages/linux-samsung-gta8` | [GPL-2.0](LICENSES/GPL-2.0-only.txt) |
 | `packages/libva-driver-samsung-gta8` | GPL-3.0 or later, see its [COPYING](packages/libva-driver-samsung-gta8/COPYING) |
-| `packages/libcamera` | [LGPL-2.1 or later](LICENSES/LGPL-2.1-or-later.txt) |
+| `packages/libcamera-gta8` | [LGPL-2.1 or later](LICENSES/LGPL-2.1-or-later.txt) |
+| `packages/plasma-camera-gta8` | GPL-3.0 or later |
 | `packages/foliate-pdfjs` | GPL-3.0 or later |
 
 `tools/extract-firmware.sh` takes the other firmware from the user's own firmware package.

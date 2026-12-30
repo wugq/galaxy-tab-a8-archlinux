@@ -1,7 +1,7 @@
 # Maintainer: wugq <wugq.dev@gmail.com>
 #
-# Not a part of the image: it downloads a file from a server on the Internet when a
-# program uses GPS, which is the decision of the user. GPS works without it.
+# A part of the image, as the stock system also has assistance. It downloads a file from a
+# server on the Internet when a program uses GPS. GPS works without this package.
 
 pkgname=gta8-gnss-assist
 pkgver=1

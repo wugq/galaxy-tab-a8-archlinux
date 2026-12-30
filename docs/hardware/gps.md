@@ -302,8 +302,8 @@ The driver stops the receiver before a suspend and starts it again afterwards wh
 
 Without help, the receiver gets the orbits of the satellites from their signals, which takes long when the signal is weak.
 The package `gta8-gnss-assist` gives the orbits, the time, and an approximate position to PMSYS at each start of the receiver.
-It is not a part of the image, because it downloads a file from a server on the Internet.
-GPS works without it.
+It downloads a file from a server on the Internet.
+GPS works without it, and `pacman -R gta8-gnss-assist` removes it.
 
 Results of one session, tablet indoors with a weak signal, a new start of PMSYS before each test, and a limit of 300 seconds.
 The tests with and without assistance alternated:
@@ -314,20 +314,6 @@ The tests with and without assistance alternated:
 | Without assistance | 162, none, 67, 138, none, none | 3 of 6 |
 
 The orbits were on the tablet before each of these tests, so the time of the download is not included.
-
-### Installation
-
-1. Build the package on the computer:
-
-   ```
-   % tools/build-packages.sh gta8-gnss-assist
-   ```
-
-2. Copy `build/repo/gta8-gnss-assist-*.pkg.tar.zst` to the tablet and install it there:
-
-   ```
-   # pacman -U gta8-gnss-assist-*.pkg.tar.zst
-   ```
 
 The package needs `linux-samsung-gta8` 7.3.11-7 or later.
 It works for GeoClue and for the [test program](#test-program).

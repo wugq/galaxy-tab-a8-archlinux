@@ -9,7 +9,8 @@ They apply to every change, by people and AI agents alike.
    librehat: those files are kept here, so that the build does not need the repositories.
 2. **The scope is the install image**: the hardware support and a basic KDE tablet.
    A basic tablet has the Plasma Mobile desktop with Wi-Fi, Bluetooth, sound, and power
-   management, and four applications: settings, terminal, file manager, and clock.
+   management, and these applications: settings, terminal, file manager, clock, camera,
+   weather, and Discover. The user can remove them.
    The image is in English.
 3. **Everything else is up to the user**: browsers, other applications, languages,
    fonts, input methods, compilers, and personal settings. The user knows how to install
@@ -39,6 +40,8 @@ They apply to every change, by people and AI agents alike.
    - Package names, contents, and version rules follow
      [Nura](https://docs.nura.eco/pmaports/main/packaging.html): a change of a package
      increases `pkgrel`, or `pkgver` for the `device-*` packages.
+   - A package of Arch Linux with our patches has its own name, such as `libcamera-gta8`,
+     with `provides` and `conflicts` for the original. An update then does not replace it.
    - Kernel patches follow the kernel's rules: one change each, clean in `checkpatch.pl`.
    - Comments explain why, not what.
    - Everything written in the documents is tested or verified. What readers know

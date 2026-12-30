@@ -24,7 +24,21 @@ xdg-desktop-portal-kde
 xdg-user-dirs
 noto-fonts
 
-# Applications: the file manager, the clock, and the terminal, the settings are above
+# Cameras: our libcamera and camera application, and the cameras for other applications
+libcamera-gta8
+pipewire-libcamera
+plasma-camera-gta8
+
+# Videos with the decoder of the tablet
+libva-driver-samsung-gta8
+
+# Faster first position. It downloads a public file when a program uses GPS.
+gta8-gnss-assist
+
+# Applications, the settings are above. Each one can be removed.
+discover
 dolphin
 kclock
+kweather
+packagekit-qt6
 qmlkonsole
