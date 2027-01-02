@@ -4,7 +4,7 @@ Operation = Install
 Operation = Upgrade
 Target = usr/lib/modules/*/vmlinuz
 Target = usr/lib/initcpio/*
-Target = usr/lib/firmware/aw882xx*
+Target = usr/lib/firmware/*
 Target = usr/bin/gta8-mkbootimg
 
 [Action]
