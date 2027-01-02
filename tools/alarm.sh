@@ -1,6 +1,8 @@
 #!/bin/bash
 # Functions for packages from Arch Linux ARM, for the other scripts here. They set $top.
 # shellcheck disable=SC2154
+# local.conf is optional and not in the repository.
+# shellcheck source=/dev/null
 [[ -r $top/local.conf ]] && . "$top/local.conf"
 : "${GTA8_MIRROR:=http://mirror.archlinuxarm.org/aarch64}"
 
