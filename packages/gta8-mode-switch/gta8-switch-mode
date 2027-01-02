@@ -118,9 +118,9 @@ mkdir -p "$state"
 # A restart that an application stopped leaves its choice behind
 choose "$running"
 
-method=touch
+method='touch'
 if [[ $(kreadconfig6 --file kwinrc --group Wayland --key InputMethod) == *Fcitx5* ]]; then
-  method=fcitx
+  method='fcitx'
 fi
 
 mapfile -t apps < <(applications)
